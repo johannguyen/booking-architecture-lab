@@ -40,3 +40,8 @@ The optional **Booking one-million listing benchmark** GitHub workflow starts a 
 `docker compose up --build -d` runs the `sql-init` migrator before the APIs or workers start. It uses the existing Booking SQL database. The `dbo.BookingSchemaMigration` journal records each applied version and checksum; applied migrations are skipped. The versioned demo seeds keep their own markers. The one-million loader is still opt-in and does not run at startup.
 
 For a new schema change, add an ordered file such as `database/09-add-listing-field.sql`. Do not edit an applied migration. Use plain T-SQL and standalone `GO` separators with no SQLCMD directives, and let the runner own the transaction. To evolve catalog data, add a new versioned insert or backfill rather than editing seed files. Back up the SQL volume before upgrading a database you need to keep.
+
+
+### HTTP performance gate (one-million workflow)
+
+On the indexed dataset, the benchmark mixes Tokyo hotel text search, Japan apartment ranking, and a worldwide price filter. There are 96 uncached requests at concurrency 8 and 192 prewarmed Redis requests at concurrency 16. Requests are divided equally between .NET and Rust. Each backend must meet p95 ≤ 750 ms uncached and p95 ≤ 300 ms cached, with no incorrect results, SQL fallbacks or unexpected cache outcomes. Uncached requests may report MISS or BYPASS; cached requests must report HIT. The run reports p50/p95/p99 and aggregate throughput for each profile. These are CI lab targets, not a production SLO. Direct SQL timing is reported separately and is not an end-to-end comparison.
