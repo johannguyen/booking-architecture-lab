@@ -68,6 +68,7 @@ BEGIN
   IF @kind='payout' UPDATE booking.Reservation SET Status='Confirmed' WHERE Id=@r;
   INSERT booking.PaymentJob(Id,ReservationId,Operation,FromAccount,ToAccount,Amount,Mode,State,BankTransferId,LeaseId,LeaseUntil,Attempts)
    VALUES(@op,@r,@kind,300000000001,100000000001,12000,'normal','Pending',@bank,@lease,DATEADD(second,30,SYSUTCDATETIME()),1);
+  INSERT @trace(step) VALUES(N'Created one pending transfer with a stable bank reference.');
   IF @scenario IN('payment-timeout','payout-timeout')
   BEGIN
    SET @x=(SELECT @op AS id,@lease AS leaseId,'Unknown' AS state,@bank AS bankTransferId FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
