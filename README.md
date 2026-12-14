@@ -5,7 +5,6 @@ A local, production-pattern booking system on **React + TypeScript**, two indepe
 ## Run
 
 ```sh
-node scripts/setup-auth.mjs
 docker compose up --build -d
 ```
 
@@ -15,7 +14,7 @@ docker compose up --build -d
 | http://localhost:8091 | .NET only |
 | http://localhost:8092 | Rust only |
 
-Both backends share one Booking database and can serve the same frontend. Booking has its own Keycloak at [localhost:8190](http://localhost:8190). Use `user1` or `guest-one` with the corresponding password in Booking's local, ignored `.env`. Search, price quotes, and customer profiles work without Bank. The regular stack does not contain a Bank. Use the hosted setup below to enable payment, or explicitly run `docker compose -f compose.yaml -f compose.bundled.yaml up --build -d` for the older isolated interruption exercises.
+Both backends share one Booking database and can serve the same frontend. Booking has its own Keycloak at [localhost:8190](http://localhost:8190). Use `user1` or `guest-one` with the corresponding password in Booking's checked-in `.env`. The passwords are public demo values for localhost only. Search, price quotes, and customer profiles work without Bank. The regular stack does not contain a Bank. Use the hosted setup below to enable payment, or explicitly run `docker compose -f compose.yaml -f compose.bundled.yaml up --build -d` for the older isolated interruption exercises.
 
 ## What to inspect
 
@@ -36,7 +35,7 @@ This is a runnable lab with production design patterns, not a production deploym
 
 ## Connect Booking to Bank
 
-Booking starts on its own and lets users browse inventory without Bank credentials. To enable checkout, [register the merchant in Bank Lab](https://github.com/johannguyen/bank-architecture-lab/blob/main/docs/register-a-merchant.md), then put the issued Bank URLs, client ID and secret in **Booking's** local `.env`. Follow [Configure bank payments](docs/configure-bank.md) for the exact commands and tests. Bank is a separate deployment with its own issuer and database. Booking calls Bank over HTTP locally or HTTPS in a deployed environment, not over a shared Docker network.
+Booking starts on its own and lets users browse inventory without Bank credentials. To enable checkout, [register the merchant in Bank Lab](https://github.com/johannguyen/bank-architecture-lab/blob/main/docs/register-a-merchant.md), then put the issued Bank URLs, client ID and secret in **Booking's ignored `.env.local`** or use the issued credential file directly. Follow [Configure bank payments](docs/configure-bank.md) for the exact commands and tests. Bank is a separate deployment with its own issuer and database. Booking calls Bank over HTTP locally or HTTPS in a deployed environment, not over a shared Docker network.
 
 Once configured, Booking opens an idempotent payment intent. The customer signs in at Bank and explicitly approves. Bank credits the registered `bookingapp` account; Booking confirms from Bank's server-to-server status, not from the browser return. Booking requests the host payout 5 minutes after the scheduled 11:00 UTC checkout. A full refund before payout returns to the original payer.
 
@@ -44,7 +43,7 @@ Once configured, Booking opens an idempotent payment intent. The customer signs 
 
 The seeded catalog adds 63 priced apartments across 21 cities in 17 countries. Each belongs to `host1`, `host2`, or `host3`. Prices and settlement are in simulated EUR throughout the lab. For a known example, **Tammer Ranta** in Tampere belongs to **host1** and starts at **€120/night**.
 
-For each sign-in, read `LAB_DEMO_PASSWORD` from that service's own local, ignored `.env`. Bank and Booking generate their passwords separately and do not share an issuer or token.
+For each sign-in, read `LAB_DEMO_PASSWORD` from that service's `.env` (or its private override). Bank and Booking use different demo passwords and do not share an issuer or token.
 
 | Login | Bank demo PIN | Starting balance on a fresh Bank DB |
 | --- | --- | ---: |
@@ -77,7 +76,7 @@ Both APIs read the same SQL search projection and use the same private Redis cac
 node --env-file=.env tests/search-cache.mts
 ```
 
-The check compares results across engines, tests filters and pagination, and measures repeated requests on your local stack. On a disposable **bundled** Compose stack, add `BOOKING_TEST_CACHE_OUTAGE=1` to stop Redis briefly and verify SQL fallback. Set `BOOKING_REDIS_URL=` in `.env` and recreate both API containers to disable caching without stopping the lab.
+The check compares results across engines, tests filters and pagination, and measures repeated requests on your local stack. On a disposable **bundled** Compose stack, add `BOOKING_TEST_CACHE_OUTAGE=1` to stop Redis briefly and verify SQL fallback. Set `BOOKING_REDIS_URL=` in your ignored `.env.local` and recreate both API containers to disable caching without stopping the lab.
 
 Redis is capped at 64 MB with [least-recently-used eviction](https://redis.io/docs/latest/develop/reference/eviction/). This is a working lab, not a benchmark for millions of listings. At that scale I would shard a separate geo/search index, publish availability and price changes into it, and keep the SQL reservation path authoritative.
 

@@ -27,10 +27,10 @@ services:
       BOOKING_WEB_ORIGIN: "${BOOKING_WEB_ORIGIN:-http://localhost:${BOOKING_PORT:-8090}}"
       BOOKING_DOTNET_ORIGIN: "${BOOKING_DOTNET_ORIGIN:-http://localhost:${BOOKING_DOTNET_PORT:-8091}}"
       BOOKING_RUST_ORIGIN: "${BOOKING_RUST_ORIGIN:-http://localhost:${BOOKING_RUST_PORT:-8092}}"
-      LAB_DEMO_PASSWORD: "${LAB_DEMO_PASSWORD:?Run node scripts/setup-auth.mjs}"
-      BOOKING_GUEST_ONE_PASSWORD: "${BOOKING_GUEST_ONE_PASSWORD:?Run node scripts/setup-auth.mjs}"
-      BOOKING_GUEST_TWO_PASSWORD: "${BOOKING_GUEST_TWO_PASSWORD:?Run node scripts/setup-auth.mjs}"
-      BOOKING_OPERATOR_PASSWORD: "${BOOKING_OPERATOR_PASSWORD:?Run node scripts/setup-auth.mjs}"
+      LAB_DEMO_PASSWORD: "${LAB_DEMO_PASSWORD:?Load the repository .env or supply this variable}"
+      BOOKING_GUEST_ONE_PASSWORD: "${BOOKING_GUEST_ONE_PASSWORD:?Load the repository .env or supply this variable}"
+      BOOKING_GUEST_TWO_PASSWORD: "${BOOKING_GUEST_TWO_PASSWORD:?Load the repository .env or supply this variable}"
+      BOOKING_OPERATOR_PASSWORD: "${BOOKING_OPERATOR_PASSWORD:?Load the repository .env or supply this variable}"
     volumes:
       - "./identity:/app:ro"
       - "booking-realm:/realm"
@@ -45,7 +45,7 @@ services:
     environment:
       KC_HOSTNAME: "${BOOKING_IDENTITY_ORIGIN:-http://localhost:${LAB_KEYCLOAK_PORT:-8190}}"
       KC_BOOTSTRAP_ADMIN_USERNAME: lab-admin
-      KC_BOOTSTRAP_ADMIN_PASSWORD: "${BOOKING_KEYCLOAK_ADMIN_PASSWORD:?Run node scripts/setup-auth.mjs}"
+      KC_BOOTSTRAP_ADMIN_PASSWORD: "${BOOKING_KEYCLOAK_ADMIN_PASSWORD:?Load the repository .env or supply this variable}"
     ports:
       - "127.0.0.1:${LAB_KEYCLOAK_PORT:-8190}:8080"
     volumes:
@@ -57,8 +57,8 @@ services:
     depends_on:
       keycloak: {condition: service_started}
     environment:
-      KEYCLOAK_ADMIN_PASSWORD: "${BOOKING_KEYCLOAK_ADMIN_PASSWORD:?Run node scripts/setup-auth.mjs}"
-      LAB_DEMO_PASSWORD: "${LAB_DEMO_PASSWORD:?Run node scripts/setup-auth.mjs}"
+      KEYCLOAK_ADMIN_PASSWORD: "${BOOKING_KEYCLOAK_ADMIN_PASSWORD:?Load the repository .env or supply this variable}"
+      LAB_DEMO_PASSWORD: "${LAB_DEMO_PASSWORD:?Load the repository .env or supply this variable}"
     volumes:
       - "./identity:/app:ro"
     command: ["node", "/app/upgrade-demo-users.mjs"]

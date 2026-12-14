@@ -10,7 +10,7 @@ If you also operate Bank Lab, [register the merchant there](https://github.com/j
 
 ## Configure Booking
 
-Run `node scripts/setup-auth.mjs` in Booking Lab once to create **Booking's** local credentials. Copy the following Bank-issued values into Booking's private backend environment or pass the issued file explicitly to Docker Compose. This is the local Docker example; use HTTPS in a deployed environment.
+Booking includes public local-demo identity settings in `.env`. Put the following Bank-issued values in the ignored `.env.local` or pass the issued file explicitly to Docker Compose. Never add issued values to the tracked `.env`. This is the local Docker example; use HTTPS in a deployed environment.
 
 ```dotenv
 BANK_API_URL=http://host.docker.internal:8081
@@ -30,10 +30,10 @@ BANK_ALLOW_INSECURE_HTTP=true
 Start Booking:
 
 ```bash
-docker compose up --build -d
+docker compose --env-file .env --env-file .env.local up --build -d
 ```
 
-Or leave Booking's `.env` untouched and explicitly use the separate connection file:
+Or use Bank's issued file directly:
 
 ```bash
 docker compose --env-file .env --env-file /path/to/booking-checkout.env up --build -d

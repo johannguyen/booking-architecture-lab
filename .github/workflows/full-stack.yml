@@ -14,7 +14,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: node scripts/setup-auth.mjs
       - run: docker compose config --quiet
       - run: docker compose up --build -d
       - run: node --env-file=.env tests/full-stack.mjs
