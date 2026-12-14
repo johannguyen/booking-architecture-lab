@@ -57,8 +57,8 @@ BEGIN
    Kind varchar(20) NOT NULL, Amount int NOT NULL, CreatedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME(), UNIQUE(ReservationId,Kind));
  CREATE TABLE booking.RegionRequest(Id uniqueidentifier PRIMARY KEY, QuoteId uniqueidentifier NOT NULL REFERENCES booking.Quote(Id),
    Status varchar(16) NOT NULL, CreatedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME());
- INSERT booking.Country VALUES ('FI',N'Finland'),('PT',N'Portugal'),('SE',N'Sweden');
- INSERT booking.City VALUES (1,'FI',N'Tampere'),(2,'FI',N'Helsinki'),(3,'PT',N'Lisbon'),(4,'SE',N'Stockholm');
+ INSERT booking.Country(Code,Name) VALUES ('FI',N'Finland'),('PT',N'Portugal'),('SE',N'Sweden');
+ INSERT booking.City(Id,CountryCode,Name) VALUES (1,'FI',N'Tampere'),(2,'FI',N'Helsinki'),(3,'PT',N'Lisbon'),(4,'SE',N'Stockholm');
  INSERT booking.Room(Id,CityId,Name,Price,Capacity) VALUES
  (101,1,N'Tammer Ranta',12000,2),(102,1,N'Pyynikki Loft',14000,4),(103,1,N'Pispala Studio',8500,2),
  (201,2,N'Katajanokka Courtyard',13000,2),(202,2,N'Kallio Loft',18000,4),
