@@ -167,3 +167,20 @@ RETURNS TABLE AS RETURN
  SELECT DATEADD(day, CONVERT(int,value), @start) AS Night
  FROM GENERATE_SERIES(0,CASE WHEN DATEDIFF(day,@start,@end) BETWEEN 1 AND 30 THEN DATEDIFF(day,@start,@end)-1 ELSE -1 END,1);
 GO
+
+
+-- Apply metadata before installing the API procedures that reference these columns.
+IF COL_LENGTH('booking.Room','PropertyType') IS NULL
+ ALTER TABLE booking.Room ADD PropertyType varchar(9) NOT NULL
+ CONSTRAINT DF_Room_PropertyType DEFAULT 'apartment'
+ CONSTRAINT CK_Room_PropertyType CHECK(PropertyType IN('hotel','apartment'));
+IF COL_LENGTH('booking.Room','IsScaleSample') IS NULL
+ ALTER TABLE booking.Room ADD IsScaleSample bit NOT NULL CONSTRAINT DF_Room_IsScaleSample DEFAULT 0;
+GO
+IF OBJECT_ID('booking.CatalogSeed','U') IS NULL
+ CREATE TABLE booking.CatalogSeed(SeedName varchar(60) NOT NULL PRIMARY KEY, AppliedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME());
+GO
+IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('booking.Room') AND name='IX_Room_CatalogType')
+ CREATE INDEX IX_Room_CatalogType ON booking.Room(CityId,PropertyType,Capacity,Id)
+ INCLUDE(Name,Price,Currency,HostSubject) WHERE IsFixture=0;
+GO

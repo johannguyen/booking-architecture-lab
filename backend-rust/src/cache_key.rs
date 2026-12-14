@@ -15,7 +15,7 @@ pub fn build(action: &str, input: &str, utc_day: u64) -> Option<String> {
     for (name, value) in fields {
         let kind = match name.as_str() {
             "subject" | "paymentMode" | "requestId" => continue,
-            "country" | "q" | "checkIn" | "checkOut" | "sort" => 's',
+            "country" | "q" | "checkIn" | "checkOut" | "sort" | "propertyType" => 's',
             "cityId" | "guests" | "minPrice" | "maxPrice" | "minRating" | "offset" | "limit"
             | "lat" | "lon" | "radiusKm" => 'n',
             _ => return None,

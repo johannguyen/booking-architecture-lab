@@ -1,5 +1,6 @@
 export type SearchSort = 'price' | 'relevance' | 'rating' | 'distance';
 export type Filters = {
+  propertyType?: '' | 'hotel' | 'apartment';
   country: string; city: string; q: string; checkIn: string; checkOut: string; guests: string;
   minPrice: string; maxPrice: string; minRating: string; sort: SearchSort; nearby: boolean; radiusKm: string;
 };
@@ -33,6 +34,7 @@ export function searchBody(f: Filters, center?: Center) {
   }
   return {
     checkIn: f.checkIn, checkOut: f.checkOut, guests,
+    ...(f.propertyType ? {propertyType:f.propertyType} : {}),
     ...(f.country ? {country: f.country} : {}),
     ...(!f.nearby && f.city ? {cityId: Number(f.city)} : {}),
     ...(q ? {q} : {}),

@@ -27,7 +27,7 @@ internal static class BookingCacheKey
             if (field.Name is "subject" or "paymentMode" or "requestId") continue;
             var kind = field.Name switch
             {
-                "country" or "q" or "checkIn" or "checkOut" or "sort" => 's',
+                "country" or "q" or "checkIn" or "checkOut" or "sort" or "propertyType" => 's',
                 "cityId" or "guests" or "minPrice" or "maxPrice" or "minRating"
                   or "offset" or "limit" or "lat" or "lon" or "radiusKm" => 'n',
                 _ => '\0'

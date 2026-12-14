@@ -53,7 +53,7 @@ export function Reservations({ rooms, ready, operatorTools=false, payments, paym
       const approve=approvalUrl(payments,r);
       const hosted=r.paymentMode==='hosted';
       const canRefund=hosted&&r.status==='Confirmed'&&!r.refundState&&(!r.payoutState||r.payoutState==='Scheduled');
-      const roomName=rooms.find(room=>room.id===r.roomId)?.name;
+      const roomName=r.roomName??rooms.find(room=>room.id===r.roomId)?.name;
       const guestStatus=r.refundState?r.refundState==='Settled'?'Refunded':'Refund requested':
         typeof approve==='string'?'Payment due':r.status==='PaymentPending'||r.status==='Pending'?'Pending confirmation':
         r.status;
