@@ -1,19 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import { approvalUrl, type PaymentSettings } from '../lib/payments';
-import { Channels } from './Channels';
+import { StayIcon } from './StayArt';
 import { type Reservation, type Room, HttpError, localDate, messageOf, money, request, requestKey } from '../lib/api';
 
-type Props = { rooms: Room[]; ready: boolean; operator: boolean; payments: PaymentSettings; paymentReturn: boolean; revision: number; onRefresh: () => void; onBackend: (value: string | null) => void };
+type Props = { rooms: Room[]; ready: boolean; operatorTools?: boolean; payments: PaymentSettings; paymentReturn: boolean; revision: number; onRefresh: () => void; onBackend: (value: string | null) => void };
 const stateClass = (value: string | undefined) => {
   const v = value?.toLowerCase() ?? '';
-  if (/confirm|sent|paid|success|complete|settled/.test(v)) return 'good';
+  if (/pending|due|requested|scheduled/.test(v)) return 'pending';
   if (/fail|declin|cancel|reject|expired|return/.test(v)) return 'bad';
+  if (/confirm|sent|paid|success|complete|settled|refunded/.test(v)) return 'good';
   return 'pending';
 };
 function State({ title, value }: { title: string; value: string }) {
   return <span className={'state ' + stateClass(value)}><span>{title}</span> {value?.replace(/([a-z])([A-Z])/g, '$1 $2') || '—'}</span>;
 }
-export function Reservations({ rooms, ready, operator, payments, paymentReturn, revision, onRefresh, onBackend }: Props) {
+export function Reservations({ rooms, ready, operatorTools=false, payments, paymentReturn, revision, onRefresh, onBackend }: Props) {
   const [items, setItems] = useState<Reservation[]>([]);
   const [problem, setProblem] = useState('');
   const [loaded, setLoaded] = useState(false);
@@ -40,40 +41,39 @@ export function Reservations({ rooms, ready, operator, payments, paymentReturn, 
     const timer = setInterval(() => { if (!document.hidden) void refresh(); }, 3500);
     return () => { active = false; controller.abort(); clearInterval(timer); };
   }, [ready, revision, onBackend]);
-  return <section className="panel history-panel" id="reservations" ref={panel} tabIndex={paymentReturn ? -1 : undefined} aria-labelledby="history-title">
-    <div className="panel-head"><div><p className="eyebrow">03 / lifecycle</p><h2 id="history-title">Reservations</h2></div>
-      {ready && <button className="secondary small" type="button" onClick={onRefresh}>Refresh</button>}</div>
-    {paymentReturn && <p className="payment-return" role="status">Returned from Bank. Payment status below is checked with Booking.</p>}
-    {problem && <p className="error"  role="alert">{problem}</p>}
-    {!ready ? <p className="muted">Reservations appear when your test account is ready.</p> :
-      !loaded ? <p className="muted" role="status">Loading reservations…</p> :
-      !items.length && !problem ? <p className="muted">No reservations yet.</p> : null}
-    <ul className="reservation-list">{items.map(r => {
-      const approve = approvalUrl(payments, r);
-      const hosted = r.paymentMode === 'hosted';
-      const canRefund = hosted && r.status === 'Confirmed' && !r.refundState && (!r.payoutState || r.payoutState === 'Scheduled');
+  return <section className="trips-page history-panel" id="reservations" ref={panel} tabIndex={paymentReturn?-1:undefined} aria-labelledby="history-title">
+    <div className="trip-heading"><h1 id="history-title">{operatorTools?'Reservation tools':'My trips'}</h1>
+      {ready&&<button className="secondary small" type="button" onClick={onRefresh}>Refresh</button>}</div>
+    {paymentReturn&&<p className="payment-return" role="status">Payment status will update here.</p>}
+    {problem&&<p className="error" role="alert">{problem}</p>}
+    {!ready?<p className="guest-notice">Complete your profile to book and manage stays.</p>:
+      !loaded?<p className="guest-progress" role="status">Loading trips…</p>:
+      !items.length&&!problem?<div className="trip-empty"><StayIcon name="calendar"/><h2>No trips yet</h2></div>:null}
+    <ul className="reservation-list">{items.map(r=>{
+      const approve=approvalUrl(payments,r);
+      const hosted=r.paymentMode==='hosted';
+      const canRefund=hosted&&r.status==='Confirmed'&&!r.refundState&&(!r.payoutState||r.payoutState==='Scheduled');
+      const roomName=rooms.find(room=>room.id===r.roomId)?.name;
+      const guestStatus=r.refundState?r.refundState==='Settled'?'Refunded':'Refund requested':
+        typeof approve==='string'?'Payment due':r.status==='PaymentPending'||r.status==='Pending'?'Pending confirmation':
+        r.status;
       return <li className="reservation" key={r.id}>
-      <div className="reserve-top"><div><h3>{rooms.find(room => room.id === r.roomId)?.name ?? r.roomId}</h3>
-        <p>{r.checkIn} to {r.checkOut}</p></div><strong>{money(r.amount, r.currency)}</strong></div>
-      <div className="states"><State title="Booking" value={r.status} /><State title="Payment" value={r.paymentState} /><State title="Email" value={r.emailState} /></div>
-      {hosted && (r.refundState || r.payoutState) && <div className="states">
-        {r.refundState && <State title="Refund" value={r.refundState} />}
-        {!r.refundState && r.payoutState && <State title="Host payout" value={r.payoutState} />}
-        {!r.refundState && r.payoutState === 'Scheduled' && r.payoutEligibleAt &&
-          <time className="muted" dateTime={r.payoutEligibleAt}>{r.payoutEligibleAt.slice(0, 16).replace('T', ' ')} UTC</time>}
-      </div>}
-      {canRefund && <RefundAction reservationId={r.id} onRefresh={onRefresh} onBackend={onBackend} />}
-      {!!r.messages?.length && <details><summary>Messages ({r.messages.length})</summary><ul className="message-list">
-        {r.messages.map(m => <li key={m.sequence}>{m.text}</li>)}
-      </ul></details>}
-      {approve && <div className="approve-payment">
-        <a className="primary" href={approve} rel="noreferrer" referrerPolicy="no-referrer">Continue to Bank</a>
-      </div>}
-    </li>;
+        <div className="reserve-top"><div><h2>{roomName??'Stay #'+r.roomId}</h2>
+          <p><StayIcon name="calendar"/><time dateTime={r.checkIn}>{r.checkIn}</time> to <time dateTime={r.checkOut}>{r.checkOut}</time></p>
+        </div><strong>{money(r.amount,r.currency)}</strong></div>
+        <div className="states"><span className={'state '+stateClass(guestStatus)}>{guestStatus.replace(/([a-z])([A-Z])/g,'$1 $2')}</span>
+          {operatorTools&&<><State title="Payment" value={r.paymentState}/><State title="Email" value={r.emailState}/>
+            {r.payoutState&&<State title="Host payout" value={r.payoutState}/>}</>}
+        </div>
+        <div className="trip-actions">
+          {approve&&<a className="primary" href={approve} rel="noreferrer" referrerPolicy="no-referrer">Continue to Bank <StayIcon name="arrow"/></a>}
+          {canRefund&&<RefundAction reservationId={r.id} onRefresh={onRefresh} onBackend={onBackend}/>}
+        </div>
+        <ReservationActions items={[r]} operator={operatorTools} onRefresh={onRefresh} onBackend={onBackend}/>
+        {!!r.messages?.length&&<details><summary>Messages ({r.messages.length})</summary><ul className="message-list">
+          {r.messages.map(m=><li key={m.sequence}>{m.text}</li>)}</ul></details>}
+      </li>;
     })}</ul>
-    {ready && <ReservationActions items={items} operator={operator} onRefresh={onRefresh} onBackend={onBackend} />}
-    {operator && <Pricing rooms={rooms} onBackend={onBackend} />}
-    {operator && <Channels rooms={rooms} onBackend={onBackend} />}
   </section>;
 }
 function RefundAction({reservationId, onRefresh, onBackend}: { reservationId: string; onRefresh: () => void; onBackend: Props['onBackend'] }) {
@@ -113,7 +113,7 @@ function ReservationActions({items, operator, onRefresh, onBackend}: ActionProps
   const [problem, setProblem] = useState('');
   const target = reservation || items[0]?.id || '';
   return <details>
-    <summary>Reservation actions</summary>
+    <summary>Manage stay</summary>
     {!items.length ? <p className="muted">Reserve a room first.</p> : <form className="stack" onSubmit={async e => {
       e.preventDefault(); if (pending || !target) return;
       setPending(true); setProblem(''); setNotice('');
@@ -121,13 +121,13 @@ function ReservationActions({items, operator, onRefresh, onBackend}: ActionProps
         const body = type === 'messages' ? { reservationId: target, text: text.trim() }:
           type === 'reviews' ? { reservationId: target, stars: Number(stars) } : { reservationId: target };
         const { backend } = await request<unknown>('/api/' + type, { body, key });
-        onBackend(backend); onRefresh(); setKey(requestKey()); setNotice('Action accepted.');
+        onBackend(backend); onRefresh(); setKey(requestKey()); setNotice(type==='messages'?'Message sent.':type==='reviews'?'Review submitted.':'Request received.');
         if (type === 'messages') setText('');
       } catch (error) { setProblem(messageOf(error)); }
       finally { setPending(false); }
     }}>
-      <label>Reservation <select aria-label="Reservation" value={target} onChange={e => { setReservation(e.target.value); setType('messages'); setKey(requestKey()); }} disabled={pending}>
-        {items.map(item => <option value={item.id} key={item.id}>{item.roomId} · {item.id}</option>)}</select></label>
+      {items.length>1&&<label>Reservation <select aria-label="Reservation" value={target} onChange={e => { setReservation(e.target.value); setType('messages'); setKey(requestKey()); }} disabled={pending}>
+        {items.map(item => <option value={item.id} key={item.id}>{item.roomId} · {item.id}</option>)}</select></label>}
       <label>Action <select aria-label="Action" value={type} onChange={e => { setType(e.target.value); setKey(requestKey()); }} disabled={pending}>
         <option value="messages">Send message</option><option value="reviews">Submit review</option>
         {items.find(item => item.id === target)?.paymentMode !== 'hosted' && <>
@@ -137,12 +137,12 @@ function ReservationActions({items, operator, onRefresh, onBackend}: ActionProps
       {type === 'messages' && <label>Message <textarea value={text} required maxLength={1000} disabled={pending} onChange={e => { setText(e.target.value); setKey(requestKey()); }} /></label>}
       {type === 'reviews' && <label>Stars <select aria-label="Stars" value={stars} disabled={pending} onChange={e => { setStars(e.target.value); setKey(requestKey()); }}>
         {[1,2,3,4,5].map(x => <option value={x} key={x}>{x}</option>)}</select></label>}
-      <button type="submit" className="secondary" disabled={pending}>{pending ? 'Submitting…' : 'Submit action'}</button>
+      <button type="submit" className="secondary" disabled={pending}>{pending?'Submitting…':type==='messages'?'Send message':type==='reviews'?'Submit review':'Submit request'}</button>
       {problem && <p className="error" role="alert">{problem}</p>}{notice && <p className="success" role="status">{notice}</p>}
     </form>}
   </details>;
 }
-function Pricing({ rooms, onBackend }: { rooms: Room[]; onBackend: Props['onBackend'] }) {
+export function Pricing({ rooms, onBackend }: { rooms: Room[]; onBackend: Props['onBackend'] }) {
   const [room, setRoom] = useState('');
   const [date, setDate] = useState(localDate(1));
   const [price, setPrice] = useState('100');

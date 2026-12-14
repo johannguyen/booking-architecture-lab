@@ -74,6 +74,8 @@ jobs:
       - run: cd bank-lab && node --env-file=.env tests/money-movement.mjs
       - run: node --env-file=.env --env-file=bank-lab/.merchant-credentials/booking-checkout.env tests/hosted-checkout.mjs
       - run: node --env-file=.env --env-file=bank-lab/.merchant-credentials/booking-checkout.env tests/merchant-isolation.mts
+      - run: npm --prefix frontend ci && npm --prefix frontend test
+      - run: node --env-file=.env tests/guest-ui.mjs
       - if: failure()
         run: |
           docker compose -p booking-hosted logs --no-color || true

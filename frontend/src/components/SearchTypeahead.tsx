@@ -2,9 +2,9 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { request } from '../lib/api';
 import { type Destination, parseSuggestions } from '../lib/destinations';
 
-type Props = { value: string; onChange: (value: string) => void; onSelect: (destination: Destination) => void };
+type Props = { value: string; destinationLabel?: string; onChange: (value: string) => void; onSelect: (destination: Destination) => void };
 
-export function SearchTypeahead({ value, onChange, onSelect }: Props) {
+export function SearchTypeahead({ value, destinationLabel, onChange, onSelect }: Props) {
   const inputId = useId();
   const listId = inputId + '-suggestions';
   const [enabled, setEnabled] = useState(false);
@@ -46,8 +46,8 @@ export function SearchTypeahead({ value, onChange, onSelect }: Props) {
   }
 
   return <div className="search-keywords">
-    <label htmlFor={inputId}>Keywords</label>
-    <input id={inputId} type="search" maxLength={100} value={value} placeholder="Room or location"
+    <label htmlFor={inputId}>Destination</label>
+    <input id={inputId} type="search" maxLength={100} value={value} placeholder={destinationLabel||'City or property'}
       role="combobox" aria-autocomplete="list" aria-expanded={expanded}
       aria-controls={expanded ? listId : undefined} aria-activedescendant={active >= 0 ? optionId(active) : undefined}
       autoComplete="off" onBlur={close}
