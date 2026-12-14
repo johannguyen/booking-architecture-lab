@@ -19,7 +19,6 @@ jobs:
           node-version: 24
       - run: npm --prefix bank-lab/frontend ci
       - run: cd bank-lab/frontend && npx playwright install --with-deps chromium
-      - run: node scripts/setup-auth.mjs
       - name: Start Booking without Bank or merchant credentials
         run: docker compose -p booking-hosted up --build -d
       - run: |
@@ -36,7 +35,8 @@ jobs:
           # Linux containers reach the published port through host-gateway on this disposable CI runner.
           BANK_BIND_ADDRESS: 0.0.0.0
         run: |
-          node scripts/setup-auth.mjs
+          # The pinned older Bank revision still generates its own test .env.
+          if [ ! -f .env ]; then node scripts/setup-auth.mjs; fi
           docker compose -p bank-hosted up --build -d
       - run: |
           for target in \
