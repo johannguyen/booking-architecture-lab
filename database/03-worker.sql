@@ -14,6 +14,16 @@ CREATE OR ALTER PROCEDURE booking.Work @action nvarchar(32),@payload nvarchar(ma
 AS
 BEGIN
  SET NOCOUNT ON; SET XACT_ABORT ON;
+ -- Read-only indexing snapshot: deliberately exclude customer, host, booking and payment data.
+ IF @action='searchCatalog'
+ BEGIN
+  SELECT 200 AS StatusCode, (SELECT
+   JSON_QUERY((SELECT Code AS code,Name AS name FROM booking.Country ORDER BY Code FOR JSON PATH)) AS countries,
+   JSON_QUERY((SELECT Id AS id,Name AS name,CountryCode AS countryCode FROM booking.City ORDER BY Id FOR JSON PATH)) AS cities,
+   JSON_QUERY((SELECT Id AS id,Name AS name,CityId AS cityId FROM booking.Room WHERE IsFixture=0 ORDER BY Id FOR JSON PATH)) AS rooms
+   FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) AS Body;
+  RETURN;
+ END;
  DECLARE @now datetime2=SYSUTCDATETIME(),@body nvarchar(max)=N'{}',@code int=200,@id uniqueidentifier,@rid uniqueidentifier,
   @bank uniqueidentifier=TRY_CONVERT(uniqueidentifier,JSON_VALUE(@payload,'$.bankTransferId')),
   @lease uniqueidentifier=TRY_CONVERT(uniqueidentifier,JSON_VALUE(@payload,'$.leaseId')),

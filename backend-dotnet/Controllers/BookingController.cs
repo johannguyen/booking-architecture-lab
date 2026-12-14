@@ -12,7 +12,7 @@ namespace BookingLab.Controllers;
 [ApiController]
 [Route("api")]
 [RequestSizeLimit(32768)]
-public sealed class BookingController(ProcedureGateway db, PaymentProfile paymentProfile, ILogger<BookingController> logger) : ControllerBase
+public sealed class BookingController(ProcedureGateway db, BookingCache cache, PaymentProfile paymentProfile, ILogger<BookingController> logger) : ControllerBase
 {
     [AllowAnonymous]
     [HttpGet("health")]
@@ -96,6 +96,7 @@ public sealed class BookingController(ProcedureGateway db, PaymentProfile paymen
                 {
                     if (item.Name.Equals("subject", StringComparison.OrdinalIgnoreCase) ||
                         item.Name.Equals("token", StringComparison.OrdinalIgnoreCase) ||
+                        item.Name.Equals("roles", StringComparison.OrdinalIgnoreCase) ||
                         item.Name.Equals("paymentMode", StringComparison.OrdinalIgnoreCase) ||
                         item.Name.Equals("requestId", StringComparison.OrdinalIgnoreCase))
                         continue;
@@ -111,7 +112,9 @@ public sealed class BookingController(ProcedureGateway db, PaymentProfile paymen
         }
         try
         {
-            var result = await db.Api(action, Encoding.UTF8.GetString(output.WrittenSpan), cancellation);
+            var payload = Encoding.UTF8.GetString(output.WrittenSpan);
+            var (result, cacheStatus) = await cache.Read(action, payload, ct => db.Api(action, payload, ct), cancellation);
+            Response.Headers["X-Booking-Cache"] = cacheStatus;
             return new ContentResult { StatusCode = result.Status, ContentType = "application/json; charset=utf-8", Content = result.Body };
         }
         catch (Exception ex) when (ProcedureGateway.IsDatabaseFailure(ex, cancellation))

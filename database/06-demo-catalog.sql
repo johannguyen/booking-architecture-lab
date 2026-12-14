@@ -28,6 +28,19 @@ INSERT booking.City(Id,CountryCode,Name)
  SELECT s.Id,s.CountryCode,s.Name FROM @city s
  WHERE NOT EXISTS (SELECT 1 FROM booking.City t WHERE t.Id=s.Id);
 
+-- Approximate public city centres for the demo, not listing positions. Multiple
+-- rooms in one city deliberately share the same distance. No external lookup.
+UPDATE c SET Latitude=g.Latitude,Longitude=g.Longitude
+ FROM booking.City c JOIN (VALUES
+ (1,61.4981,23.7608),(2,60.1699,24.9384),(3,38.7223,-9.1393),(4,59.3293,18.0686),
+ (5,60.4518,22.2666),(6,41.1579,-8.6291),(7,57.7089,11.9746),(8,59.9139,10.7522),
+ (9,55.6761,12.5683),(10,59.4370,24.7536),(11,52.5200,13.4050),(12,48.8566,2.3522),
+ (13,41.3851,2.1734),(14,41.9028,12.4964),(15,52.3676,4.9041),(16,48.2082,16.3738),
+ (17,50.0755,14.4378),(18,53.3498,-6.2603),(19,55.9533,-3.1883),(20,37.9838,23.7275),
+ (21,64.1466,-21.9426)
+ ) g(Id,Latitude,Longitude) ON c.Id=g.Id
+ WHERE c.Latitude IS NULL AND c.Longitude IS NULL;
+
 DECLARE @host table
  (HostNumber int PRIMARY KEY, Subject nvarchar(255) COLLATE Latin1_General_100_BIN2 NOT NULL, BankAccount bigint NOT NULL);
 INSERT @host(HostNumber,Subject,BankAccount) VALUES

@@ -5,6 +5,8 @@ using BookingLab.Auth;
 using BookingLab.Payments;
 using Microsoft.Extensions.Configuration;
 
+await BookingCacheChecks.Run();
+
 var work = Guid.Parse("565aa63f-f088-4ead-9985-620f5286be32");
 var bank = Guid.Parse("68758242-c30e-4404-a7e4-f8cd67383766");
 var seed = new PaymentClaim(work, 1_234, 100, 200, "late", "pay", null, null);

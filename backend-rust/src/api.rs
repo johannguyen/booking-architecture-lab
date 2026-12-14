@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     auth::{Auth, Denial},
+    cache::Cache,
     database::{Database, Reply},
 };
 
@@ -60,10 +61,12 @@ struct Api {
     db: Database,
     auth: Auth,
     payment_mode: PaymentMode,
+    cache: Cache,
 }
 
-pub fn router(db: Database, auth: Auth, payment_mode: PaymentMode) -> Router {
+pub fn router(db: Database, auth: Auth, payment_mode: PaymentMode, cache: Cache) -> Router {
     Router::new()
+        .route("/api/destinations", get(destination_suggestions))
         .route("/api/health", get(health))
         .route("/api/{resource}", get(read).post(write))
         .fallback(|| async { problem(StatusCode::NOT_FOUND, "Endpoint not found.") })
@@ -72,12 +75,25 @@ pub fn router(db: Database, auth: Auth, payment_mode: PaymentMode) -> Router {
             db,
             auth,
             payment_mode,
+            cache,
         })
+}
+
+async fn destination_suggestions(
+    State(api): State<Api>,
+    axum::extract::Query(query): axum::extract::Query<crate::suggestions::DestinationQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let subject = match api.auth.subject(&headers, false).await {
+        Ok(subject) => subject,
+        Err(denial) => return denied(denial),
+    };
+    crate::suggestions::respond(&api.db, &subject, query.q.as_deref().unwrap_or_default()).await
 }
 
 async fn health(State(api): State<Api>) -> Response {
     execute(
-        api.db,
+        &api,
         "health",
         json!({"paymentMode": api.payment_mode.as_str()}).to_string(),
     )
@@ -201,12 +217,22 @@ async fn run_authorized(
         Ok(payload) => payload,
         Err(message) => return problem(StatusCode::BAD_REQUEST, message),
     };
-    execute(api.db, action, payload).await
+    execute(&api, action, payload).await
 }
 
-async fn execute(db: Database, action: &str, payload: String) -> Response {
-    match db.call(action, &payload).await {
-        Ok(reply) => from_database(reply),
+async fn execute(api: &Api, action: &str, payload: String) -> Response {
+    match api
+        .cache
+        .read(action, &payload, || api.db.call(action, &payload))
+        .await
+    {
+        Ok((reply, cache_status)) => {
+            let mut response = from_database(reply);
+            response
+                .headers_mut()
+                .insert("x-booking-cache", HeaderValue::from_static(cache_status));
+            response
+        }
         Err(_) => {
             // Do not log request content, credentials, or raw database errors.
             tracing::warn!(action, "booking database unavailable");
@@ -277,8 +303,18 @@ fn from_database(reply: Reply) -> Response {
         .filter(|status| {
             status.is_success() || status.is_client_error() || status.is_server_error()
         });
-    match (status, serde_json::from_str::<Value>(&reply.body)) {
-        (Some(status), Ok(body)) => json_response(status, body),
+    match (
+        status,
+        serde_json::from_str::<serde::de::IgnoredAny>(&reply.body),
+    ) {
+        (Some(status), Ok(_)) => {
+            let mut response = (status, reply.body).into_response();
+            response.headers_mut().insert(
+                "content-type",
+                HeaderValue::from_static("application/json; charset=utf-8"),
+            );
+            response_headers(response)
+        }
         _ => {
             tracing::error!("booking.Api returned an invalid response");
             problem(
@@ -290,7 +326,13 @@ fn from_database(reply: Reply) -> Response {
 }
 
 fn json_response(status: StatusCode, body: Value) -> Response {
-    let mut response = (status, Json(body)).into_response();
+    response_headers((status, Json(body)).into_response())
+}
+
+fn response_headers(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert("x-booking-cache", HeaderValue::from_static("BYPASS"));
     response
         .headers_mut()
         .insert("x-booking-backend", HeaderValue::from_static("rust"));
