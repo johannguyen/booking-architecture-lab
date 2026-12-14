@@ -1,0 +1,43 @@
+name: Booking one-million listing benchmark
+on:
+  workflow_dispatch:
+  push:
+    branches: [benchmark/booking-listings-one-million]
+permissions:
+  contents: read
+jobs:
+  million-listing-search:
+    timeout-minutes: 55
+    runs-on: ubuntu-latest
+    env:
+      BOOKING_OPENSEARCH_HEAP: 1536m
+      BOOKING_TEST_PROJECT: booking-scale-ci
+      BOOKING_TEST_LISTING_COUNT: "1000000"
+      COMPOSE_PROJECT_NAME: booking-scale-ci
+      COMPOSE_PROFILES: search-index
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: docker compose up --build -d
+      - name: Wait for the booking stack
+        run: |
+          for target in \
+            http://localhost:8190/realms/architecture-labs/.well-known/openid-configuration \
+            http://localhost:8091/api/health \
+            http://localhost:8092/api/health; do
+            curl --fail --silent --show-error --retry 60 --retry-all-errors --retry-delay 2 --max-time 5 "$target" >/dev/null
+          done
+      - name: Insert one million synthetic listings into Booking SQL
+        run: sh scripts/seed-scale-catalog.sh 1000000
+      - name: Verify that the OpenSearch copy has caught up and search through both APIs
+        run: node --env-file=.env tests/listing-search.mts
+      - name: Enforce HTTP search latency and correctness under concurrency
+        run: node --env-file=.env tests/listing-search-perf.mts
+      - name: Record direct SQL timings on the same dataset
+        run: docker compose exec -T sql sh -c 'exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b -d BookingLab' < scripts/measure-scale-search.sql
+      - if: failure()
+        run: docker compose logs --tail=80 --no-color opensearch booking-worker dotnet rust sql-init
+      - if: always()
+        run: docker compose down -v

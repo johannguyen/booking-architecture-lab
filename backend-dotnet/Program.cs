@@ -16,6 +16,7 @@ if (role == "api")
 {
     builder.Services.AddBookingIdentity(builder.Configuration);
     builder.Services.AddSingleton<BookingCache>();
+    builder.Services.AddSingleton<BookingLab.Search.ListingSearch>();
 }
 if (role == "worker")
 {

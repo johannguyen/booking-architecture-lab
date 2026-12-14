@@ -197,7 +197,7 @@ impl<'de> Deserialize<'de> for RequestFields {
 }
 
 fn trusted_field(name: &str) -> bool {
-    ["token", "subject", "roles", "requestId", "paymentMode"]
+    ["token", "subject", "roles", "requestId", "paymentMode", "_listingIds"]
         .iter()
         .any(|field| name.eq_ignore_ascii_case(field))
 }
@@ -276,6 +276,28 @@ async fn run_authorized(
 }
 
 async fn execute(api: &Api, action: &str, payload: String) -> Response {
+    if action=="search" && crate::listing_search::enabled() {
+        let candidate=api.cache.read("search-index",&payload,||async {
+            let Some(restricted)=crate::listing_search::restrict(&payload,false).await else {
+                return Ok(Reply{status:503,body:"{}".into()});
+            };
+            let mut reply=api.db.call("search",&restricted).await?;
+            if reply.status==200 && crate::listing_search::should_widen(&restricted,&reply.body)
+                && let Some(expanded)=crate::listing_search::restrict(&payload,true).await {
+                reply=api.db.call("search",&expanded).await?;
+            }
+            if reply.status==200 && crate::listing_search::needs_sql_fallback(&payload,&reply.body) {
+                return Ok(Reply{status:503,body:"{}".into()});
+            }
+            Ok::<Reply,crate::database::DbError>(reply)
+        }).await;
+        if let Ok((reply,cache_status))=candidate && reply.status==200 {
+            let mut response=from_database(reply);
+            response.headers_mut().insert("x-booking-search",HeaderValue::from_static("OPENSEARCH"));
+            response.headers_mut().insert("x-booking-cache",HeaderValue::from_static(cache_status));
+            return response;
+        }
+    }
     match api
         .cache
         .read(action, &payload, || api.db.call(action, &payload))
@@ -283,6 +305,7 @@ async fn execute(api: &Api, action: &str, payload: String) -> Response {
     {
         Ok((reply, cache_status)) => {
             let mut response = from_database(reply);
+            if action=="search" { response.headers_mut().insert("x-booking-search",HeaderValue::from_static("SQL")); }
             response
                 .headers_mut()
                 .insert("x-booking-cache", HeaderValue::from_static(cache_status));

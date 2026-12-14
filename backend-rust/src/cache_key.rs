@@ -6,7 +6,7 @@ pub fn build(action: &str, input: &str, utc_day: u64) -> Option<String> {
     if action == "catalog" {
         return Some("booking:v1:catalog".to_owned());
     }
-    if action != "search" {
+    if !matches!(action,"search"|"search-index") {
         return None;
     }
     let input: Value = serde_json::from_str(input).ok()?;
@@ -15,7 +15,7 @@ pub fn build(action: &str, input: &str, utc_day: u64) -> Option<String> {
     for (name, value) in fields {
         let kind = match name.as_str() {
             "subject" | "paymentMode" | "requestId" => continue,
-            "country" | "q" | "checkIn" | "checkOut" | "sort" => 's',
+            "country" | "q" | "checkIn" | "checkOut" | "sort" | "propertyType" => 's',
             "cityId" | "guests" | "minPrice" | "maxPrice" | "minRating" | "offset" | "limit"
             | "lat" | "lon" | "radiusKm" => 'n',
             _ => return None,
@@ -55,7 +55,7 @@ pub fn build(action: &str, input: &str, utc_day: u64) -> Option<String> {
         write!(&mut canonical, "|{name}={kind}{}:{value}", value.len()).ok()?;
     }
     Some(format!(
-        "booking:v1:search:{:x}",
+        "booking:v1:{action}:{:x}",
         Sha256::digest(canonical.as_bytes())
     ))
 }

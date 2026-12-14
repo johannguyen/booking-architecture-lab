@@ -3,6 +3,10 @@ GO
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 BEGIN TRAN;
+DECLARE @seedLock int;
+EXEC @seedLock=sys.sp_getapplock @Resource='booking.catalog.seed', @LockMode='Exclusive', @LockOwner='Transaction', @LockTimeout=30000;
+IF @seedLock<0 THROW 51440,'Could not claim catalog seed lock.',1;
+IF EXISTS(SELECT 1 FROM booking.CatalogSeed WHERE SeedName='base-v1') BEGIN COMMIT; RETURN; END;
 
 -- This catalog is additive on an existing volume. Bundled HostAccount remains the
 -- existing BookingLab merchant; only hosted settings refer to the standalone Bank Lab.
@@ -91,5 +95,6 @@ UPDATE t SET HostSubject=COALESCE(t.HostSubject,h.Subject),
     AND (t.HostedHostAccount IS NULL OR t.HostedHostAccount=h.BankAccount)
     AND (t.HostSubject IS NULL OR t.HostedHostAccount IS NULL);
 
+INSERT booking.CatalogSeed(SeedName) VALUES('base-v1');
 COMMIT;
 GO

@@ -10,3 +10,8 @@ IF DATABASE_PRINCIPAL_ID('booking_worker') IS NULL CREATE USER booking_worker FO
 GRANT EXECUTE ON booking.Api TO booking_api,booking_worker;
 GRANT EXECUTE ON booking.Work TO booking_worker;
 GO
+
+GRANT EXECUTE ON booking.ListingIndexWatermark TO booking_worker;
+GRANT EXECUTE ON booking.ListingIndexPage TO booking_worker;
+
+GRANT EXECUTE ON booking.ListingIndexPrepareWindow TO booking_worker;

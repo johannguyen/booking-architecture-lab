@@ -1,5 +1,3 @@
-IF DB_ID('BookingLab') IS NULL CREATE DATABASE BookingLab;
-GO
 USE BookingLab;
 GO
 IF SCHEMA_ID('booking') IS NULL EXEC('CREATE SCHEMA booking');
@@ -57,8 +55,8 @@ BEGIN
    Kind varchar(20) NOT NULL, Amount int NOT NULL, CreatedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME(), UNIQUE(ReservationId,Kind));
  CREATE TABLE booking.RegionRequest(Id uniqueidentifier PRIMARY KEY, QuoteId uniqueidentifier NOT NULL REFERENCES booking.Quote(Id),
    Status varchar(16) NOT NULL, CreatedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME());
- INSERT booking.Country VALUES ('FI',N'Finland'),('PT',N'Portugal'),('SE',N'Sweden');
- INSERT booking.City VALUES (1,'FI',N'Tampere'),(2,'FI',N'Helsinki'),(3,'PT',N'Lisbon'),(4,'SE',N'Stockholm');
+ INSERT booking.Country(Code,Name) VALUES ('FI',N'Finland'),('PT',N'Portugal'),('SE',N'Sweden');
+ INSERT booking.City(Id,CountryCode,Name) VALUES (1,'FI',N'Tampere'),(2,'FI',N'Helsinki'),(3,'PT',N'Lisbon'),(4,'SE',N'Stockholm');
  INSERT booking.Room(Id,CityId,Name,Price,Capacity) VALUES
  (101,1,N'Tammer Ranta',12000,2),(102,1,N'Pyynikki Loft',14000,4),(103,1,N'Pispala Studio',8500,2),
  (201,2,N'Katajanokka Courtyard',13000,2),(202,2,N'Kallio Loft',18000,4),
@@ -166,4 +164,28 @@ CREATE OR ALTER FUNCTION booking.Nights(@start date,@end date)
 RETURNS TABLE AS RETURN
  SELECT DATEADD(day, CONVERT(int,value), @start) AS Night
  FROM GENERATE_SERIES(0,CASE WHEN DATEDIFF(day,@start,@end) BETWEEN 1 AND 30 THEN DATEDIFF(day,@start,@end)-1 ELSE -1 END,1);
+GO
+
+
+-- Apply metadata before installing the API procedures that reference these columns.
+IF COL_LENGTH('booking.Room','PropertyType') IS NULL
+ ALTER TABLE booking.Room ADD PropertyType varchar(9) NOT NULL
+ CONSTRAINT DF_Room_PropertyType DEFAULT 'apartment'
+ CONSTRAINT CK_Room_PropertyType CHECK(PropertyType IN('hotel','apartment'));
+IF COL_LENGTH('booking.Room','IsScaleSample') IS NULL
+ ALTER TABLE booking.Room ADD IsScaleSample bit NOT NULL CONSTRAINT DF_Room_IsScaleSample DEFAULT 0;
+GO
+IF OBJECT_ID('booking.CatalogSeed','U') IS NULL
+ CREATE TABLE booking.CatalogSeed(SeedName varchar(60) NOT NULL PRIMARY KEY, AppliedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME());
+GO
+IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('booking.Room') AND name='IX_Room_CatalogType')
+ CREATE INDEX IX_Room_CatalogType ON booking.Room(CityId,PropertyType,Capacity,Id)
+ INCLUDE(Name,Price,Currency,HostSubject) WHERE IsFixture=0;
+GO
+
+-- The initial browser catalog reads only named demo listings, not the scale data.
+IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('booking.Room') AND name='IX_Room_BrowseCatalog')
+ CREATE INDEX IX_Room_BrowseCatalog ON booking.Room(Name,Id)
+ INCLUDE(CityId,Price,Currency,Capacity,HostSubject,PropertyType)
+ WHERE IsFixture=0 AND IsScaleSample=0;
 GO

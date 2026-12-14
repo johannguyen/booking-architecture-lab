@@ -41,7 +41,7 @@ Once configured, Booking opens an idempotent payment intent. The customer signs 
 
 ### Demo users and rental catalog
 
-The seeded catalog adds 63 priced apartments across 21 cities in 17 countries. Each belongs to `host1`, `host2`, or `host3`. Prices and settlement are in simulated EUR throughout the lab. For a known example, **Tammer Ranta** in Tampere belongs to **host1** and starts at **€120/night**.
+The seeded catalog adds 1,593 demo hotels and apartments across 106 cities in 48 countries. Each belongs to `host1`, `host2`, or `host3`. Prices and settlement are in simulated EUR throughout the lab. For a known example, **Tammer Ranta** in Tampere belongs to **host1** and starts at **€120/night**.
 
 For each sign-in, read `LAB_DEMO_PASSWORD` from that service's `.env` (or its private override). Bank and Booking use different demo passwords and do not share an issuer or token.
 
@@ -92,3 +92,6 @@ BOOKING_TEST_SEARCH_INDEX=1 node --env-file=.env tests/search-cache.mts
 ```
 
 For hosted checkout, add the same profile when starting Booking; Bank runs separately. The optional switch avoids running a JVM just to try checkout on a smaller Docker machine. Do not expose this development OpenSearch node to the internet.
+
+
+[Persistent catalog and scale benchmark](docs/catalog-scale.md)

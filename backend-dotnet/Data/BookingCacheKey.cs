@@ -10,15 +10,15 @@ internal static class BookingCacheKey
     internal static string? For(string action, string input, long utcDay)
     {
         if (action == "catalog") return "booking:v1:catalog";
-        if (action != "search") return null;
-        try { return Search(input, utcDay); }
+        if (action is not ("search" or "search-index")) return null;
+        try { return Search(input, utcDay,action); }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             return null;
         }
     }
 
-    private static string? Search(string input, long utcDay)
+    private static string? Search(string input, long utcDay,string action)
     {
         using var document = JsonDocument.Parse(input);
         var filters = new SortedDictionary<string, (byte Tag, string Value)>(StringComparer.Ordinal);
@@ -27,7 +27,7 @@ internal static class BookingCacheKey
             if (field.Name is "subject" or "paymentMode" or "requestId") continue;
             var kind = field.Name switch
             {
-                "country" or "q" or "checkIn" or "checkOut" or "sort" => 's',
+                "country" or "q" or "checkIn" or "checkOut" or "sort" or "propertyType" => 's',
                 "cityId" or "guests" or "minPrice" or "maxPrice" or "minRating"
                   or "offset" or "limit" or "lat" or "lon" or "radiusKm" => 'n',
                 _ => '\0'
@@ -65,6 +65,6 @@ internal static class BookingCacheKey
             canonical.WriteByte(field.Tag);
             Append(Encoding.UTF8.GetByteCount(field.Value).ToString(CultureInfo.InvariantCulture) + ":" + field.Value);
         }
-        return "booking:v1:search:" + Convert.ToHexStringLower(SHA256.HashData(canonical.GetBuffer().AsSpan(0, (int)canonical.Length)));
+        return "booking:v1:" + action + ":" + Convert.ToHexStringLower(SHA256.HashData(canonical.GetBuffer().AsSpan(0, (int)canonical.Length)));
     }
 }

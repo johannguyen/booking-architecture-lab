@@ -10,13 +10,14 @@ BEGIN
  DECLARE @filters table([key] nvarchar(20) COLLATE Latin1_General_100_BIN2,[value] nvarchar(max),[type] int);
  INSERT @filters
  SELECT [key],[value],[type] FROM OPENJSON(@payload)
- WHERE [key] IN('country','cityId','q','sort','offset','limit','lat','lon','radiusKm','minPrice','maxPrice','minRating');
+ WHERE [key] IN('country','cityId','q','sort','offset','limit','lat','lon','radiusKm','minPrice','maxPrice','minRating','propertyType');
  IF EXISTS(SELECT 1 FROM @filters WHERE [type] NOT IN(0,1,2) OR DATALENGTH([value])>8000)
  OR EXISTS(SELECT 1 FROM @filters GROUP BY [key] HAVING COUNT(*)>1)
  BEGIN SET @code=400; SET @error=N'Provide single, valid search filter values.'; RETURN; END;
 
  DECLARE @country nvarchar(4000)=UPPER(TRIM((SELECT [value] FROM @filters WHERE [key]='country'))),
   @q nvarchar(4000)=NULLIF(TRIM((SELECT [value] FROM @filters WHERE [key]='q')),N''),
+  @kind nvarchar(4000)=(SELECT [value] FROM @filters WHERE [key]='propertyType'),
   @sort nvarchar(4000)=COALESCE((SELECT [value] FROM @filters WHERE [key]='sort'),N'price'),
   @city int=TRY_CONVERT(int,(SELECT NULLIF(TRIM([value]),N'') FROM @filters WHERE [key]='cityId')),
   @offset int=TRY_CONVERT(int,(SELECT NULLIF(TRIM([value]),N'') FROM @filters WHERE [key]='offset')),
@@ -36,6 +37,7 @@ BEGIN
  OR @country COLLATE Latin1_General_100_BIN2 NOT LIKE '[A-Z][A-Z]'
  OR LEN(@q)>100 OR @sort COLLATE Latin1_General_100_BIN2 NOT IN('price','relevance','rating','distance')
  OR (@sort IS NOT NULL AND DATALENGTH(@sort)<>DATALENGTH(TRIM(@sort)))
+ OR (@kind IS NOT NULL AND (@kind COLLATE Latin1_General_100_BIN2 NOT IN('hotel','apartment') OR DATALENGTH(@kind)<>DATALENGTH(TRIM(@kind))))
  OR @city<=0 OR @offset NOT BETWEEN 0 AND 5000 OR @limit NOT BETWEEN 1 AND 100
  OR @minPrice NOT BETWEEN 0 AND 1000000 OR @maxPrice NOT BETWEEN 0 AND 1000000 OR @minPrice>@maxPrice
  OR @minRating NOT BETWEEN 0 AND 5
@@ -69,9 +71,18 @@ BEGIN
     (c.Latitude BETWEEN @lat-@latitudeBand AND @lat+@latitudeBand AND d.Meters<=@meters))
  OPTION(RECOMPILE);
 
+ -- Only trusted API adapters may supply the staged index candidate IDs.
+ -- SQL always validates current availability, prices and other filters for this set.
+ DECLARE @indexed bit=CASE WHEN JSON_QUERY(@payload,'$._listingIds') IS NULL THEN 0 ELSE 1 END;
+ CREATE TABLE #candidate(Id int NOT NULL PRIMARY KEY);
+ IF @indexed=1
+  INSERT #candidate(Id)
+  SELECT DISTINCT TOP(1024) TRY_CONVERT(int,[value])
+  FROM OPENJSON(@payload,'$._listingIds') WHERE [type]=2 AND TRY_CONVERT(int,[value])>0;
+
  ;WITH eligible AS
  (
-  SELECT r.Id,r.CityId,r.Name,r.Price,r.Currency,r.Capacity,r.HostSubject,
+  SELECT r.Id,r.CityId,r.Name,r.Price,r.Currency,r.Capacity,r.HostSubject,r.PropertyType,
    c.CityName,c.CountryCode,c.DistanceMeters,
    ISNULL(g.ReviewCount,0) AS ReviewCount,
    CAST(CAST(g.RatingSum AS decimal(19,8))/NULLIF(g.ReviewCount,0) AS decimal(9,6)) AS Rating,
@@ -91,7 +102,9 @@ BEGIN
    CHARINDEX(@q COLLATE Latin1_General_100_CI_AI_SC,c.CountryName COLLATE Latin1_General_100_CI_AI_SC) AS CountryPosition,
    CHARINDEX(@q COLLATE Latin1_General_100_CI_AI_SC,c.CountryCode COLLATE Latin1_General_100_CI_AI_SC) AS CodePosition
   ) hit
-  WHERE (@q IS NULL OR hit.ListingPosition>0 OR hit.CityPosition>0 OR hit.CountryPosition>0
+  WHERE (@indexed=0 OR EXISTS(SELECT 1 FROM #candidate x WHERE x.Id=r.Id))
+   AND (@kind IS NULL OR r.PropertyType=@kind)
+   AND (@q IS NULL OR hit.ListingPosition>0 OR hit.CityPosition>0 OR hit.CountryPosition>0
      OR (hit.CodePosition=1 AND LEN(@q)=2))
    AND (@minRating IS NULL OR @minRating=0 OR
       (g.ReviewCount>0 AND CONVERT(decimal(28,8),g.RatingSum)>=@minRating*g.ReviewCount))
@@ -119,7 +132,7 @@ BEGIN
 
  SET @code=200;
  SET @body=(SELECT JSON_QUERY(COALESCE((SELECT Id AS id,CityId AS cityId,Name AS name,Price AS price,
-   Currency AS currency,Capacity AS capacity,booking.DemoHostUsername(HostSubject) AS hostUsername,
+   Currency AS currency,Capacity AS capacity,PropertyType AS propertyType,booking.DemoHostUsername(HostSubject) AS hostUsername,
    Amount AS amount,ReviewCount AS reviewCount,CONVERT(decimal(4,2),Rating) AS rating,
    CONVERT(decimal(12,2),CONVERT(decimal(19,6),Amount)/@nightCount) AS averageNightlyPrice,
    CityName AS cityName,CountryCode AS countryCode,CONVERT(decimal(10,3),DistanceMeters/1000.0) AS distanceKm
@@ -158,7 +171,7 @@ BEGIN
   JSON_QUERY((SELECT Code AS code,Name AS name FROM booking.Country ORDER BY Name FOR JSON PATH)) AS countries,
   JSON_QUERY((SELECT Id AS id,CountryCode AS countryCode,Name AS name,Latitude AS latitude,Longitude AS longitude FROM booking.City ORDER BY Name FOR JSON PATH)) AS cities,
   JSON_QUERY((SELECT Id AS id,CityId AS cityId,Name AS name,Price AS price,Currency AS currency,Capacity AS capacity,booking.DemoHostUsername(HostSubject) AS hostUsername
-   FROM booking.Room WHERE IsFixture=0 ORDER BY Name FOR JSON PATH)) AS rooms
+   FROM booking.Room WHERE IsFixture=0 AND IsScaleSample=0 ORDER BY Name FOR JSON PATH)) AS rooms
   FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
  ELSE IF @action='accounts'
  SET @body=(SELECT JSON_QUERY((SELECT Id AS id,Name AS name,BankAccount AS bankAccount,IIF(BankAccount IS NULL AND @paymentMode='bundled','Pending','Ready') AS status FROM booking.Customer WHERE Id=@customer FOR JSON PATH,INCLUDE_NULL_VALUES)) AS accounts FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
@@ -213,7 +226,7 @@ BEGIN
   ELSE SET @body=(SELECT @id AS id,@state AS status FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
  END
  ELSE IF @action='reservations'
- SET @body=(SELECT JSON_QUERY((SELECT TOP(100) r.Id AS id,r.RoomId AS roomId,r.CheckIn AS checkIn,r.CheckOut AS checkOut,r.Status AS status,
+ SET @body=(SELECT JSON_QUERY((SELECT TOP(100) r.Id AS id,r.RoomId AS roomId,pr.Name AS roomName,r.CheckIn AS checkIn,r.CheckOut AS checkOut,r.Status AS status,
   r.Amount AS amount,r.Currency AS currency,ISNULL(p.State,'Queued') AS paymentState,ISNULL(e.State,'Waiting') AS emailState,
   r.PaymentMode AS paymentMode,CASE WHEN p.Operation='checkout' THEN p.BankTransferId END AS bankIntentId,
   rf.State AS refundState,rf.BankDispositionId AS refundBankDispositionId,

@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { humanToken } from './keycloak.mjs';
 
 type Room = {
-  id: number; cityId: number; name: string; capacity: number;
+  id: number; cityId: number; name: string; capacity: number; propertyType: 'hotel'|'apartment';
   price: number; amount: number; averageNightlyPrice: number; distanceKm?: number; rating?: number;
 };
 type Page = { rooms: Room[]; nextOffset?: number | null };
@@ -50,6 +50,20 @@ assert.equal(one.rooms[0].averageNightlyPrice,12_000);
 assert.equal(ok(await search(rust, {...tampereStay, guests:3})).rooms.length,0);
 assert.equal(ok(await search(net, {...tampereStay, minPrice:13_001, maxPrice:14_000})).rooms.length,0);
 assert.equal(ok(await search(rust, {...tampereStay, minRating:5})).rooms.length,0,'Unrated properties must not pass a rating filter.');
+
+const tokyo=catalog.cities.find(c=>c.name==='Tokyo');
+assert(tokyo);
+const typed={...base,country:'JP',cityId:tokyo.id,limit:4};
+const hotels=ok(await search(net,{...typed,propertyType:'hotel'}));
+assert.equal(hotels.rooms.length,4);
+assert(hotels.rooms.every(room=>room.propertyType==='hotel'));
+const hotelHit=await search(rust,{...typed,propertyType:'hotel'});
+assert.equal(hotelHit.cache,'HIT');
+assert.deepEqual(ok(hotelHit),hotels);
+const apartments=await search(rust,{...typed,propertyType:'apartment'});
+assert.notEqual(apartments.cache,'HIT','Hotel and apartment queries must not share a cache entry.');
+assert.equal(ok(apartments).rooms.length,4);
+assert(apartments.data.rooms.every(room=>room.propertyType==='apartment'));
 
 const geo = { ...base, lat:tampere.latitude, lon:tampere.longitude, radiusKm:10, sort:'distance', limit:2, offset:0 };
 const prime = await search(net, geo);

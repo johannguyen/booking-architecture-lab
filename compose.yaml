@@ -67,12 +67,13 @@ services:
     profiles: [search-index]
     restart: unless-stopped
     networks: [search-index]
+    volumes: [booking-search-data:/usr/share/opensearch/data]
     environment:
       discovery.type: single-node
       node.store.allow_mmap: "false"
       DISABLE_INSTALL_DEMO_CONFIG: "true"
       DISABLE_SECURITY_PLUGIN: "true"
-      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+      OPENSEARCH_JAVA_OPTS: "-Xms${BOOKING_OPENSEARCH_HEAP:-512m} -Xmx${BOOKING_OPENSEARCH_HEAP:-512m}"
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://localhost:9200/_cluster/health"]
       interval: 5s
@@ -123,6 +124,7 @@ services:
       <<: [*booking-oidc, *hosted-bank-public]
       BOOKING_PAYMENT_MODE: hosted
       REDIS_URL: "${BOOKING_REDIS_URL-redis://redis:6379/}"
+      BOOKING_LISTING_SEARCH: "${BOOKING_LISTING_SEARCH:-true}"
       OPENSEARCH_URL: "${BOOKING_OPENSEARCH_URL-http://opensearch:9200}"
       ConnectionStrings__Booking: *reservation-db
   rust:
@@ -133,6 +135,7 @@ services:
       <<: [*booking-oidc, *hosted-bank-public]
       BOOKING_PAYMENT_MODE: hosted
       REDIS_URL: "${BOOKING_REDIS_URL-redis://redis:6379/}"
+      BOOKING_LISTING_SEARCH: "${BOOKING_LISTING_SEARCH:-true}"
       OPENSEARCH_URL: "${BOOKING_OPENSEARCH_URL-http://opensearch:9200}"
       ConnectionStrings__Booking: *reservation-db
   booking-worker:
@@ -145,7 +148,9 @@ services:
     environment:
       <<: *hosted-bank-public
       BOOKING_ROLE: worker
+      BOOKING_LISTING_SHARDS: "${BOOKING_LISTING_SHARDS:-2}"
       BOOKING_PAYMENT_MODE: hosted
+      BOOKING_LISTING_SEARCH: "${BOOKING_LISTING_SEARCH:-true}"
       OPENSEARCH_URL: "${BOOKING_OPENSEARCH_URL-http://opensearch:9200}"
       BANK_MERCHANT_CLIENT_SECRET: "${BANK_MERCHANT_CLIENT_SECRET-}"
       ConnectionStrings__Booking: "Server=sql;Database=BookingLab;User ID=booking_worker;Password=${BOOKING_WORKER_PASSWORD:-BookingWorker_OnlyLocal1!};Encrypt=True;TrustServerCertificate=True"
@@ -171,6 +176,7 @@ volumes:
   booking-data:
   booking-realm:
   booking-keycloak:
+  booking-search-data:
 networks:
   cache:
     internal: true

@@ -14,7 +14,11 @@ internal static class SearchRegistration
         services.AddSingleton<OpenSearchSuggestions>();
         services.AddHttpClient("booking-opensearch", client => client.Timeout = TimeSpan.FromSeconds(8))
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
-        if (worker) services.AddHostedService<DestinationIndexWorker>();
+        if (worker)
+        {
+            services.AddHostedService<DestinationIndexWorker>();
+            services.AddHostedService<ListingIndexWorker>();
+        }
     }
 }
 

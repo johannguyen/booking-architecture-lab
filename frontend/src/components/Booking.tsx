@@ -158,6 +158,9 @@ export function Booking({ catalog, ready, hosted, paymentsConfigured, onProfile,
         <label className="search-location">{filters.nearby ? 'Center city' : 'City'} <select aria-label={filters.nearby ? 'Center city' : 'City'} value={filters.city} onChange={e => chooseCity(e.target.value)}>
           <option value="">All cities</option>
           {cities.map(v => <option key={v.id} value={v.id}>{v.name}{!filters.country ? ` (${v.countryCode})` : ''}</option>)}</select></label>
+          <label>Property type <select value={filters.propertyType??''} onChange={event=>revise({propertyType:event.target.value as Filters['propertyType']})}>
+            <option value="">All properties</option><option value="hotel">Hotels</option><option value="apartment">Apartments</option>
+          </select></label>
           <label>Min. nightly price (€) <input type="number" min="0" step="0.01" value={filters.minPrice} onChange={e => revise({minPrice: e.target.value})} /></label>
           <label>Max. nightly price (€) <input type="number" min="0" step="0.01" value={filters.maxPrice} onChange={e => revise({maxPrice: e.target.value})} /></label>
           <label>Minimum rating <select aria-label="Minimum rating" value={filters.minRating} onChange={e => revise({minRating: e.target.value})}>
@@ -197,7 +200,7 @@ export function Booking({ catalog, ready, hosted, paymentsConfigured, onProfile,
               {typeof room.rating==='number'&&Number.isFinite(room.rating)&&<span className="rating"><StayIcon name="star"/>{room.rating.toFixed(1)}{room.reviewCount?` (${room.reviewCount})`:''}</span>}
             </div>
             <h3>{room.name}</h3>
-            <p className="muted">Up to {room.capacity} guests
+            <p className="muted">{room.propertyType?(room.propertyType==='hotel'?'Hotel · ':'Apartment · '):''}Up to {room.capacity} guests
               {typeof room.distanceKm==='number'&&Number.isFinite(room.distanceKm)?` · ${room.distanceKm.toFixed(1)} km from city centre`:''}</p>
             <div className="stay-card-bottom"><div><strong>{money(room.amount??room.price,room.currency)}</strong>
               <small>{room.amount===undefined?' / night':' estimated total'}</small></div>
