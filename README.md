@@ -45,7 +45,7 @@ The optional hosted setup uses the **separate Bank Lab** rather than Booking's b
    ```sh
    docker compose -p booking-hosted -f compose.yaml -f compose.hosted.yaml up --build -d
    ```
-4. Open [Booking](http://localhost:8090), sign in as `guest-one`, create a demo profile, reserve a room, and choose **Continue to bank**. On the bank page sign in as `bank-demo`, use the demo account with enough balance, confirm or decline the displayed amount and payee, and return to Booking. The passwords are separate entries in Booking's local, ignored `.env`.
+4. Open [Booking](http://localhost:8090) and follow [Test it locally](#test-it-locally). Sign into each app separately; both demo logins use the local `LAB_DEMO_PASSWORD`.
 
 Booking starts an idempotent payment intent and polls its settled/declined outcome using a narrowly scoped service credential. Only the authenticated bank customer can authorize the debit. Booking never sees the bank token or account number, and browser redirects do not authorize or confirm anything. Declined or expired bank intents release inventory. Ambiguous bank responses keep the booking pending. The Bank credits the simulated `bookingapp` account. Booking schedules a full host payout for **5 minutes after checkout** (11:00 UTC on the checkout date for these demo listings). Before a payout is queued, **Cancel and refund** returns the full amount to the original payer. A payout already queued or settled blocks that cancellation; post-payout disputes and host clawbacks are outside the hosted flow. The existing bundled scenarios still demonstrate a post-payout refund adjustment.
 

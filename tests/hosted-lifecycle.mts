@@ -70,6 +70,7 @@ assert(room, 'Expected a seeded rental assigned to host1.');
 assert.deepEqual(new Set(netCatalog.rooms.flatMap(r => (r.hostUsername ?? r.hostName) ? [(r.hostUsername ?? r.hostName)!.toLowerCase()] : [])),
   new Set(['host1', 'host2', 'host3']));
 ok(await request(booking, '/api/accounts', guest, {name: 'User 1'}));
+ok(await request(booking, '/api/accounts', bookingTokens[1], {name: 'User 2'}));
 
 const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
 const startOffset = randomInt(40, 100);
@@ -89,7 +90,7 @@ async function start(offset: number) {
 const refund = await start(startOffset);
 assert.equal((await request(bankRust, refund.path + '/authorize', checkout, {fromAccount:numbers[0],pin:'1111'})).status,403);
 assert((await request(bankNet, refund.path + '/authorize', wrongPayer, {fromAccount:numbers[0],pin:'1111'})).status >= 400);
-assert((await request(bankRust, refund.path + '/authorize', payer, {fromAccount:numbers[0],pin:'0123'})).status >= 400);
+assert.equal((await request(bankRust, refund.path + '/authorize', payer, {fromAccount:numbers[0],pin:'0123'})).status,403);
 assert.deepEqual(await balances(),initial,'Rejected approval must not move any funds.');
 const approve = async (target: typeof refund) => {
   const replies = await Promise.all([bankNet, bankRust].map(base =>
@@ -103,7 +104,7 @@ assert.equal(collected[0],initial[0]-refund.quote.amount);
 assert.equal(collected[6],initial[6]+refund.quote.amount);
 assert.deepEqual(collected.slice(3,6),initial.slice(3,6),'A settled stay must not pay the host early.');
 const lost = await request(bookingNet, '/api/cancellations', bookingTokens[1], {reservationId:refund.id},randomUUID());
-assert(lost.status >= 400, 'A guest cannot cancel another guest’s reservation.');
+assert.equal(lost.status,404, 'A guest cannot cancel another guest’s reservation.');
 const cancelKey = randomUUID();
 ok(await request(bookingNet, '/api/cancellations', guest, {reservationId:refund.id},cancelKey));
 ok(await request(bookingRust, '/api/cancellations', guest, {reservationId:refund.id},cancelKey));
@@ -119,12 +120,14 @@ assert.equal((await balances())[3],initial[3]);
 function simulateCheckout(minutesAgo: 4 | 6) {
   assert(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(payout.id));
   const query = `SET NOCOUNT ON;
+  SET ANSI_NULLS ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON; SET ARITHABORT ON;
+  SET CONCAT_NULL_YIELDS_NULL ON; SET QUOTED_IDENTIFIER ON; SET NUMERIC_ROUNDABORT OFF;
   UPDATE booking.Reservation
   SET CheckoutAt=DATEADD(minute,-${minutesAgo},SYSUTCDATETIME())
   WHERE Id='${payout.id}' AND Status='Confirmed' AND PaymentMode='hosted';
   IF @@ROWCOUNT <> 1 THROW 51000, 'Expected one test reservation', 1;`;
   execFileSync('docker', ['compose','-p',project,'-f','compose.yaml','-f','compose.hosted.yaml','exec','-T','sql',
-    'sh','-c','exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b -d BookingLab -Q "$1"','lab',query],
+    'sh','-c','exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b -I -d BookingLab -Q "$1"','lab',query],
   {stdio:'inherit',timeout:15000});
 }
 simulateCheckout(4);
