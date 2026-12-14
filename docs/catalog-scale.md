@@ -45,3 +45,5 @@ For a new schema change, add an ordered file such as `database/09-add-listing-fi
 ### HTTP performance gate (one-million workflow)
 
 On the indexed dataset, the benchmark mixes Tokyo hotel text search, Japan apartment ranking, and a worldwide price filter. There are 96 uncached requests at concurrency 8 and 192 prewarmed Redis requests at concurrency 16. Requests are divided equally between .NET and Rust. Each backend must meet p95 ≤ 750 ms uncached and p95 ≤ 300 ms cached, with no incorrect results, SQL fallbacks or unexpected cache outcomes. Uncached requests may report MISS or BYPASS; cached requests must report HIT. The run reports p50/p95/p99 and aggregate throughput for each profile. These are CI lab targets, not a production SLO. Direct SQL timing is reported separately and is not an end-to-end comparison.
+
+The index publisher gathers changed listing IDs once per SQL change window, then reads that temporary list in ID order. A restart resumes from the last acknowledged page rather than scanning the full change history again for every batch.

@@ -13,3 +13,5 @@ GO
 
 GRANT EXECUTE ON booking.ListingIndexWatermark TO booking_worker;
 GRANT EXECUTE ON booking.ListingIndexPage TO booking_worker;
+
+GRANT EXECUTE ON booking.ListingIndexPrepareWindow TO booking_worker;

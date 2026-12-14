@@ -161,8 +161,27 @@ internal sealed class ListingIndexWorker(
         return rows;
     }
 
+    private static async Task PrepareWindow(SqlConnection db, Checkpoint state, CancellationToken token)
+    {
+        await using (var setup = db.CreateCommand())
+        {
+            setup.CommandText = "CREATE TABLE #BookingListingPending(Id int NOT NULL PRIMARY KEY);";
+            await setup.ExecuteNonQueryAsync(token);
+        }
+        await using var command = db.CreateCommand();
+        command.CommandType = CommandType.StoredProcedure;
+        command.CommandText = "booking.ListingIndexPrepareWindow";
+        command.CommandTimeout = 120;
+        command.Parameters.Add("@after", SqlDbType.Int).Value = state.Cursor;
+        command.Parameters.Add("@since", SqlDbType.BigInt).Value = state.Since;
+        command.Parameters.Add("@until", SqlDbType.BigInt).Value = state.Through!.Value;
+        await command.ExecuteNonQueryAsync(token);
+    }
+
     private async Task<Checkpoint> ApplyPages(SqlConnection db, HttpClient http, Checkpoint state, CancellationToken token)
     {
+        if (state.Phase != "snapshot")
+            await PrepareWindow(db, state, token);
         while (true)
         {
             var page = await ReadPage(db, state, token);

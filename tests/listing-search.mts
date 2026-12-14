@@ -13,12 +13,17 @@ const day=(n:number)=>new Date(Date.now()+n*86400000).toISOString().slice(0,10);
 
 const deadline=Date.now()+600000;
 let indexedCount=0;
+let reportAt=Date.now()+60000;
 while(Date.now()<deadline){
   try{
     const reply=compose('exec','-T','opensearch','curl','--fail','--silent','--max-time','5','http://localhost:9200/booking-listings/_count');
     indexedCount=JSON.parse(reply).count;
     if(indexedCount>=target+1593)break;
   }catch{ /* Alias is not active during the initial import. */ }
+  if (Date.now()>=reportAt) {
+    console.log(`OpenSearch catch-up: ${indexedCount} / ${target+1593} documents`);
+    reportAt=Date.now()+60000;
+  }
   await sleep(2000);
 }
 assert(indexedCount>=target+1593,`Expected at least ${target+1593} indexed listings; saw ${indexedCount}.`);
