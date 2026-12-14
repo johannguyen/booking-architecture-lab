@@ -7,7 +7,7 @@ type Props = { rooms: Room[]; ready: boolean; operator: boolean; payments: Payme
 const stateClass = (value: string | undefined) => {
   const v = value?.toLowerCase() ?? '';
   if (/confirm|sent|paid|success|complete|settled/.test(v)) return 'good';
-  if (/fail|declin|cancel|reject|expired/.test(v)) return 'bad';
+  if (/fail|declin|cancel|reject|expired|return/.test(v)) return 'bad';
   return 'pending';
 };
 function State({ title, value }: { title: string; value: string }) {
@@ -50,11 +50,19 @@ export function Reservations({ rooms, ready, operator, payments, paymentReturn, 
       !items.length && !problem ? <p className="muted">No reservations yet.</p> : null}
     <ul className="reservation-list">{items.map(r => {
       const approve = approvalUrl(payments, r);
+      const hosted = r.paymentMode === 'hosted';
+      const canRefund = hosted && r.status === 'Confirmed' && !r.refundState && (!r.payoutState || r.payoutState === 'Scheduled');
       return <li className="reservation" key={r.id}>
       <div className="reserve-top"><div><h3>{rooms.find(room => room.id === r.roomId)?.name ?? r.roomId}</h3>
         <p>{r.checkIn} to {r.checkOut}</p></div><strong>{money(r.amount, r.currency)}</strong></div>
       <div className="states"><State title="Booking" value={r.status} /><State title="Payment" value={r.paymentState} /><State title="Email" value={r.emailState} /></div>
-      <code className="muted">{r.id}</code>
+      {hosted && (r.refundState || r.payoutState) && <div className="states">
+        {r.refundState && <State title="Refund" value={r.refundState} />}
+        {!r.refundState && r.payoutState && <State title="Host payout" value={r.payoutState} />}
+        {!r.refundState && r.payoutState === 'Scheduled' && r.payoutEligibleAt &&
+          <time className="muted" dateTime={r.payoutEligibleAt}>{r.payoutEligibleAt.slice(0, 16).replace('T', ' ')} UTC</time>}
+      </div>}
+      {canRefund && <RefundAction reservationId={r.id} onRefresh={onRefresh} onBackend={onBackend} />}
       {!!r.messages?.length && <details><summary>Messages ({r.messages.length})</summary><ul className="message-list">
         {r.messages.map(m => <li key={m.sequence}>{m.text}</li>)}
       </ul></details>}
@@ -67,6 +75,31 @@ export function Reservations({ rooms, ready, operator, payments, paymentReturn, 
     {operator && <Pricing rooms={rooms} onBackend={onBackend} />}
     {operator && <Channels rooms={rooms} onBackend={onBackend} />}
   </section>;
+}
+function RefundAction({reservationId, onRefresh, onBackend}: { reservationId: string; onRefresh: () => void; onBackend: Props['onBackend'] }) {
+  const [confirm, setConfirm] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [problem, setProblem] = useState('');
+  const [key] = useState(requestKey);
+  if (!confirm) return <button type="button" className="secondary small" onClick={() => setConfirm(true)}>Cancel and refund</button>;
+  return <form className="stack" onSubmit={async e => {
+    e.preventDefault();
+    if (pending) return;
+    setPending(true); setProblem('');
+    try {
+      const { backend } = await request('/api/cancellations', {body: {reservationId}, key});
+      onBackend(backend); onRefresh(); setConfirm(false);
+    } catch (error) {
+      setProblem(messageOf(error)); onRefresh();
+    } finally { setPending(false); }
+  }}>
+    <p>Cancel this stay and return the payment to the original bank account?</p>
+    <div className="states">
+      <button type="submit" className="primary small" disabled={pending}>{pending ? 'Requesting…' : 'Confirm refund'}</button>
+      <button type="button" className="secondary small" disabled={pending} onClick={() => setConfirm(false)}>Keep booking</button>
+    </div>
+    {problem && <p className="error" role="alert">{problem}</p>}
+  </form>;
 }
 type ActionProps = { items: Reservation[]; operator: boolean; onRefresh: () => void; onBackend: Props['onBackend'] };
 function ReservationActions({items, operator, onRefresh, onBackend}: ActionProps) {
@@ -93,11 +126,13 @@ function ReservationActions({items, operator, onRefresh, onBackend}: ActionProps
       } catch (error) { setProblem(messageOf(error)); }
       finally { setPending(false); }
     }}>
-      <label>Reservation <select aria-label="Reservation" value={target} onChange={e => { setReservation(e.target.value); setKey(requestKey()); }} disabled={pending}>
+      <label>Reservation <select aria-label="Reservation" value={target} onChange={e => { setReservation(e.target.value); setType('messages'); setKey(requestKey()); }} disabled={pending}>
         {items.map(item => <option value={item.id} key={item.id}>{item.roomId} · {item.id}</option>)}</select></label>
       <label>Action <select aria-label="Action" value={type} onChange={e => { setType(e.target.value); setKey(requestKey()); }} disabled={pending}>
         <option value="messages">Send message</option><option value="reviews">Submit review</option>
-        <option value="cancellations">Cancel reservation</option>{operator && <option value="payouts">Request host payout</option>}
+        {items.find(item => item.id === target)?.paymentMode !== 'hosted' && <>
+          <option value="cancellations">Cancel reservation</option>{operator && <option value="payouts">Request host payout</option>}
+        </>}
       </select></label>
       {type === 'messages' && <label>Message <textarea value={text} required maxLength={1000} disabled={pending} onChange={e => { setText(e.target.value); setKey(requestKey()); }} /></label>}
       {type === 'reviews' && <label>Stars <select aria-label="Stars" value={stars} disabled={pending} onChange={e => { setStars(e.target.value); setKey(requestKey()); }}>

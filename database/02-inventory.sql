@@ -7,7 +7,7 @@ AS
 BEGIN
  SET NOCOUNT ON;
  DECLARE @quoted uniqueidentifier,@room int,@start date,@end date,@amount int,@currency char(3),@guests int,@expires datetime2,
-  @account bigint,@lock int,@resource nvarchar(255)=CONCAT('booking.request:',CONVERT(varchar(36),@customer),':',CONVERT(varchar(36),@request));
+  @account bigint,@hostedPayee bigint,@lock int,@resource nvarchar(255)=CONCAT('booking.request:',CONVERT(varchar(36),@customer),':',CONVERT(varchar(36),@request));
  SET @id=NULL; SET @status=NULL;
  IF @request IS NULL OR @quote IS NULL OR @customer IS NULL OR @paymentMode NOT IN('bundled','hosted') BEGIN SET @code=400; RETURN; END;
  BEGIN TRY
@@ -23,8 +23,9 @@ BEGIN
   SELECT @account=BankAccount FROM booking.Customer WHERE Id=@customer;
   SET @id=NEWID(); SET @status='PendingPayment';
   IF @paymentMode='bundled' AND @account IS NULL BEGIN SET @code=409; COMMIT; RETURN; END;
-  INSERT booking.Reservation(Id,CustomerId,QuoteId,RequestId,RoomId,CheckIn,CheckOut,Guests,Amount,Currency,Status,ExpiresAt,PaymentMode)
-  VALUES(@id,@customer,@quote,@request,@room,@start,@end,@guests,@amount,@currency,@status,DATEADD(minute,2,SYSUTCDATETIME()),@paymentMode);
+  IF @paymentMode='hosted' SELECT @hostedPayee=HostedHostAccount FROM booking.Room WHERE Id=@room;
+  INSERT booking.Reservation(Id,CustomerId,QuoteId,RequestId,RoomId,CheckIn,CheckOut,Guests,Amount,Currency,Status,ExpiresAt,PaymentMode,HostedPayee,CheckoutAt)
+  VALUES(@id,@customer,@quote,@request,@room,@start,@end,@guests,@amount,@currency,@status,DATEADD(minute,2,SYSUTCDATETIME()),@paymentMode,@hostedPayee,DATEADD(hour,11,CONVERT(datetime2(0),@end)));
   INSERT booking.Night(RoomId,Night,ReservationId) SELECT @room,Night,@id FROM booking.Nights(@start,@end);
   INSERT booking.PaymentJob(Id,ReservationId,Operation,FromAccount,ToAccount,Amount,Mode)
   VALUES(NEWID(),@id,IIF(@paymentMode='hosted','checkout','pay'),

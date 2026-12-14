@@ -2,7 +2,7 @@ import { accessToken } from './auth';
 
 export type Country = { code: string; name: string };
 export type City = { id: number; countryCode: string; name: string };
-export type Room = { id: number; cityId: number; name: string; price: number; currency: string; capacity: number; amount?: number };
+export type Room = { id: number; cityId: number; name: string; price: number; currency: string; capacity: number; hostUsername?: string; amount?: number };
 export type Catalog = { countries: Country[]; cities: City[]; rooms: Room[] };
 export type Account = { id: string; name: string; bankAccount: string | number | null; status: 'Pending' | 'Ready' };
 export const accountReady = (account: Account | null): boolean => account?.status === 'Ready';
@@ -10,6 +10,9 @@ export type Reservation = {
   id: string; roomId: number; checkIn: string; checkOut: string; status: string;
   amount: number; currency: string; paymentState: string; emailState: string;
   paymentMode?: 'hosted' | 'bundled'; bankIntentId?: string | null;
+  refundState?: string | null;
+  payoutState?: string | null;
+  payoutEligibleAt?: string | null;
   messages?: { sequence: number; text: string; createdAt: string }[];
 };
 export type Stay = { checkIn: string; checkOut: string; guests: number };

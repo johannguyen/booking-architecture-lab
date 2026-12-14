@@ -11,7 +11,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: johannguyen/bank-architecture-lab
-          ref: a9ea0a2bfe0c2fe1041901079997faaa2a846518
+          ref: 11e35e29698385033ab892e73214504e382d8b68
           path: bank-lab
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -20,7 +20,7 @@ jobs:
       - run: npm --prefix bank-lab/frontend ci
       - run: cd bank-lab/frontend && npx playwright install --with-deps chromium
       - run: node scripts/setup-auth.mjs
-      - run: docker compose -f identity.compose.yaml up -d
+      - run: docker compose -f identity.compose.yaml up -d keycloak
       - run: cd bank-lab && docker compose -p bank-hosted up --build -d
       - run: docker compose -p booking-hosted -f compose.yaml -f compose.hosted.yaml up --build -d
       - run: |
@@ -30,7 +30,14 @@ jobs:
             http://localhost:8090/api/health; do
             curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 2 --max-time 5 "$target" >/dev/null
           done
+      - run: docker compose -f identity.compose.yaml run --rm --no-deps identity-demo-upgrade
+      - run: node --env-file=.env tests/demo-identities.mjs
+      - run: node --env-file=.env tests/hosted-lifecycle.mts
+        env:
+          BOOKING_TEST_ADVANCE_LOCAL_DB: "1"
+          BOOKING_TEST_FRESH_DB: "1"
       - run: cd bank-lab && node --env-file=../.env tests/hosted-checkout.mjs
+      - run: cd bank-lab && node --env-file=../.env tests/money-movement.mjs
       - run: node --env-file=.env tests/hosted-checkout.mjs
       - if: failure()
         run: |

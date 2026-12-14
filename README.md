@@ -39,16 +39,43 @@ This is a runnable lab with production design patterns, not a production deploym
 
 The optional hosted setup uses the **separate Bank Lab** rather than Booking's bundled simulator. It is still all simulated money. Use the matching Bank Lab source that implements payment intents.
 
-1. In Booking, run `node scripts/setup-auth.mjs`, then `docker compose -f identity.compose.yaml up -d`. One Keycloak process serves the Booking realm `architecture-labs` and the distinct Bank realm `banking-lab`.
+1. In Booking, run `node scripts/setup-auth.mjs`, then `docker compose -f identity.compose.yaml up -d keycloak` and `docker compose -f identity.compose.yaml run --rm --no-deps identity-demo-upgrade`. One Keycloak process serves the Booking realm `architecture-labs` and the distinct Bank realm `banking-lab`.
 2. From the updated standalone Bank Lab, stop any older Bank container using port 8081, then run `docker compose -p bank-hosted up --build -d`. The new project name retains your old Bank demo data separately. Its private Docker gateway alias is `lab-bank-gateway`; the bank approval page opens at `http://localhost:8081`.
 3. If the bundled Booking app is running, stop it without deleting its volumes. From Booking run:
    ```sh
    docker compose -p booking-hosted -f compose.yaml -f compose.hosted.yaml up --build -d
    ```
-4. Open [Booking](http://localhost:8090), sign in as `guest-one`, create a demo profile, reserve a room, and choose **Continue to bank**. On the bank page sign in as `bank-demo`, use the demo account with enough balance, confirm or decline the displayed amount and payee, and return to Booking. The passwords are separate entries in Booking's local, ignored `.env`.
+4. Open [Booking](http://localhost:8090) and follow [Test it locally](#test-it-locally). Sign into each app separately; both demo logins use the local `LAB_DEMO_PASSWORD`.
 
-Booking starts an idempotent payment intent and polls its settled/declined outcome using a narrowly scoped service credential. Only the authenticated bank customer can authorize the debit. Booking never sees the bank token or account number, and browser redirects do not authorize or confirm anything. Declined or expired bank intents release inventory. Ambiguous bank responses keep the booking pending. Refunds and payouts for the hosted flow require a separate merchant operation and are not enabled in this demo.
+Booking starts an idempotent payment intent and polls its settled/declined outcome using a narrowly scoped service credential. Only the authenticated bank customer can authorize the debit. Booking never sees the bank token or account number, and browser redirects do not authorize or confirm anything. Declined or expired bank intents release inventory. Ambiguous bank responses keep the booking pending. The Bank credits the simulated `bookingapp` account. Booking schedules a full host payout for **5 minutes after checkout** (11:00 UTC on the checkout date for these demo listings). Before a payout is queued, **Cancel and refund** returns the full amount to the original payer. A payout already queued or settled blocks that cancellation; post-payout disputes and host clawbacks are outside the hosted flow. The existing bundled scenarios still demonstrate a post-payout refund adjustment.
 
 The existing bundled mode still runs with the regular Booking Compose file. If upgrading an already imported identity volume, add exact `/payment-return` redirects to the `booking-web` client for your configured Booking ports; existing realms are not overwritten on restart. The new `banking-lab` realm is imported if absent. Do not remove application data volumes to make identity config changes.
 
 Once both stacks are up, `node --env-file=.env tests/hosted-checkout.mjs` checks the two issuers, payer-only approval, exactly one debit across Bank API runtimes, confirmed Booking settlement, and decline releasing the room.
+
+### Demo users and rental catalog
+
+The seeded catalog adds 63 priced apartments across 21 cities in 17 countries. Each belongs to `host1`, `host2`, or `host3`. Prices and settlement are in simulated EUR throughout the lab. For a known example, **Tammer Ranta** in Tampere belongs to **host1** and starts at **€120/night**.
+
+Read the shared demo password from `LAB_DEMO_PASSWORD` in Booking's local, ignored `.env`. The two independent sign-ins use the same local sample password, not a shared token.
+
+| Login | Bank demo PIN | Starting balance on a fresh Bank DB |
+| --- | --- | ---: |
+| `user1`, `user2`, `user3` | `1111`, `2222`, `3333` | €10,000 each |
+| `host1`, `host2`, `host3` | `7777`, `8888`, `9999` | €10,000 each |
+| `bookingapp` (Bank only) | `0000` | €1,000,000 |
+
+The PIN is only a local demo confirmation, not a replacement for Bank sign-in. `bookingapp` is the merchant wallet; Booking uses a separate scoped service identity for refunds and payouts. Starting balances are not reapplied when applications restart.
+
+### Test it locally
+
+1. Open [Booking](http://localhost:8090), sign in as `user1`, and create a profile if prompted. Search Tampere, quote Tammer Ranta, and reserve.
+2. Select **Continue to Bank**. Sign into Bank as `user1`, select that user's simulated account, enter `1111`, and approve. Return to Booking and wait for **Confirmed**. The guest balance falls and `bookingapp` is credited; `host1` is not paid yet.
+3. Select **Cancel and refund** → **Confirm refund**. Wait for **Refunded**, then verify the original payer's balance is restored. The refund is not sent twice if the request is retried.
+4. To test payout without waiting for a future stay, run the automated test against a disposable lab database started with the `booking-hosted` Compose project name. It creates its own reservations and changes one test reservation's checkout timestamp in SQL (there is no clock override in the customer API):
+
+   ```bash
+   BOOKING_TEST_ADVANCE_LOCAL_DB=1 node --env-file=.env tests/hosted-lifecycle.mts
+   ```
+
+   Add `BOOKING_TEST_FRESH_DB=1` only if no demo transactions have run, to also assert the exact starting balances. The test verifies both API runtimes, the original-payer refund, no payout before five minutes, and one payout to the assigned host after the deadline.

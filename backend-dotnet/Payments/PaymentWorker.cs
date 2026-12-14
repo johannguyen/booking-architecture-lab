@@ -47,7 +47,7 @@ public sealed class PaymentWorker(ProcedureGateway db, IHttpClientFactory client
             {
                 try
                 {
-                    var checkout = claim.Operation == "checkout";
+                    var checkout = claim.Operation is "checkout" or "hostrefund" or "hostpayout";
                     using var http = clients.CreateClient(checkout ? BankMachineTokens.Checkout : BankMachineTokens.Payment);
                     var outcome = checkout
                         ? await new HostedBankClient(http).Reconcile(claim, ct)
@@ -55,6 +55,7 @@ public sealed class PaymentWorker(ProcedureGateway db, IHttpClientFactory client
                     var payload = JsonSerializer.Serialize(new
                     {
                         id = claim.Id, state = outcome.State, bankTransferId = outcome.BankTransferId, leaseId = claim.LeaseId,
+                        bankDispositionId = outcome.BankDispositionId, bankDispositionTransferId = outcome.BankDispositionTransferId,
                     }, BankClient.Json);
                     var applied = await db.Work("apply", payload, ct);
                     if (!applied.Succeeded)

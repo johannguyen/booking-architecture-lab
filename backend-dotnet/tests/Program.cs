@@ -99,6 +99,50 @@ Expect(await Checkout(knownIntent, r => IntentStatus(r, "Settled", id: Guid.NewG
 Expect(await Checkout(knownIntent, r => IntentStatus(r, "Settled", refId: Guid.NewGuid())) ==
     new BankOutcome("Unknown", bank), "different booking reference is not settlement");
 
+var dispositionId = Guid.Parse("2876f676-99dc-4276-93cc-be8bb4ff1b73");
+var movement = Guid.Parse("7ac62f26-5529-4be6-ac0a-f29e807f3be3");
+var hostedRefund = knownIntent with { Operation = "hostrefund" };
+var hostedPayout = knownIntent with { Operation = "hostpayout", ToAccount = 299999999781 };
+HttpResponseMessage Disposition(HttpRequestMessage req, string operation, string status, HttpStatusCode code = HttpStatusCode.OK, bool submit = true, Guid? id = null, long? amount = null, string? kind = null, bool includeMovement = true)
+{
+    Expect(req.RequestUri!.AbsolutePath == "/api/payment-intents/" + bank.ToString("D") + "/" + (submit ? operation : "disposition"),
+        "disposition stays anchored to the original intent");
+    Expect(req.Method == (submit ? HttpMethod.Post : HttpMethod.Get), "correct method for disposition");
+    if (submit)
+    {
+        Expect(req.Headers.GetValues("Idempotency-Key").Single() == work.ToString("D"), "stable disposition idempotency key");
+        using var body = JsonDocument.Parse(req.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+        if (operation == "refund") Expect(!body.RootElement.EnumerateObject().Any(), "refund does not specify a destination");
+        else Expect(body.RootElement.EnumerateObject().Count() == 1 &&
+            body.RootElement.GetProperty("hostAccount").GetInt64() == hostedPayout.ToAccount, "only configured host recipient");
+    }
+    return Response(code, new
+    {
+        id = id ?? dispositionId, kind = kind ?? operation, amount = amount ?? seed.Amount,
+        currency = "EUR", status, transferId = includeMovement ? movement : (Guid?)null,
+    });
+}
+Expect(await Checkout(hostedRefund, r => Disposition(r, "refund", "Pending", HttpStatusCode.ServiceUnavailable)) ==
+    new BankOutcome("Unknown", bank), "lost refund result is not guessed");
+Expect(await Checkout(hostedRefund, r => Disposition(r, "refund", "Pending", HttpStatusCode.Accepted)) ==
+    new BankOutcome("Pending", bank, dispositionId, movement), "refund can safely retry its unchanging key");
+Expect(await Checkout(hostedPayout, r => Disposition(r, "payout", "Pending", HttpStatusCode.Conflict)) ==
+    new BankOutcome("Unknown", bank), "conflict isn't a bank movement or rejection");
+Expect(await Checkout(hostedPayout, r => Disposition(r, "payout", "Pending", HttpStatusCode.Accepted)) ==
+    new BankOutcome("Pending", bank, dispositionId, movement), "payout job submits to configured host once");
+var knownRefund = hostedRefund with { BankDispositionId = dispositionId };
+foreach (var state in new[] { "Pending", "Settled", "Rejected", "Returned" })
+    Expect(await Checkout(knownRefund, r => Disposition(r, "refund", state, submit: false)) ==
+        new BankOutcome(state, bank, dispositionId, movement), "status polls, not further transfers: " + state);
+Expect(await Checkout(knownRefund, r => Disposition(r, "refund", "Settled", submit: false, kind: "payout")) ==
+    new BankOutcome("Unknown", bank, dispositionId), "opposite disposition cannot satisfy a refund");
+Expect(await Checkout(knownRefund, r => Disposition(r, "refund", "Settled", submit: false, id: Guid.NewGuid())) ==
+    new BankOutcome("Unknown", bank, dispositionId), "wrong disposition ID cannot finalize");
+Expect(await Checkout(knownRefund, r => Disposition(r, "refund", "Settled", submit: false, amount: 99)) ==
+    new BankOutcome("Unknown", bank, dispositionId), "wrong disposition amount cannot finalize");
+Expect(await Checkout(knownRefund, r => Disposition(r, "refund", "Settled", submit: false, includeMovement: false)) ==
+    new BankOutcome("Unknown", bank, dispositionId), "settlement requires bank transfer ID");
+
 var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
 {
     ["BankAuth:TokenEndpoint"] = "https://identity.invalid/token",
@@ -173,7 +217,7 @@ using var standalone = new HttpClient(checkoutHandler) { BaseAddress = new Uri("
 Expect(await new HostedBankClient(standalone).Reconcile(checkout, CancellationToken.None) ==
     new BankOutcome("AwaitingApproval", bank), "hosted idempotency retained across token refresh");
 Expect(authReplies.Remaining == 0, "tokens cached and renewed as expected");
-Console.WriteLine("PASS: bank idempotency, status correlation, ambiguous errors, refund replay, and hosted payer consent.");
+Console.WriteLine("PASS: bank idempotency, status correlation, ambiguous errors, refund replay, hosted payer consent, and bank-anchored dispositions.");
 
 static void Expect(bool condition, string message)
 {
