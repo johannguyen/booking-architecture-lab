@@ -47,7 +47,7 @@ BEGIN
  BEGIN TRY
  BEGIN TRAN;
  SELECT @v=Version,@auto=AutomaticPrice,@override=ManualPrice FROM booking.NightPrice WITH(UPDLOCK,HOLDLOCK) WHERE RoomId=@room AND Night=@date;
- IF ISNULL(@v,0)<>@version BEGIN ROLLBACK; RETURN; END;
+ IF ISNULL(@v,0)<>@version BEGIN COMMIT; RETURN; END;
  SET @newVersion=ISNULL(@v,0)+1;
  IF @manual=1 SET @override=@price;
  ELSE SET @auto=@price;

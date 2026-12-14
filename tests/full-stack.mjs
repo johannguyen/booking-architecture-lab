@@ -117,7 +117,9 @@ ok(await call(dotnet,'/api/cancellations',{reservationId:reservation},guestRow.t
 await until(async()=> (await booking(rust,guestRow,reservation)).status==='Refunded');
 const scenarios=['overlapping','expired','payment-timeout','worker-crash','duplicate-events','email-retry','stale-price','price-conflict','channel-conflict','message-retry','payout-timeout','refund-after-payout','rating-replay','regional-outage','cache-surge'];
 for(const [i,scenario] of scenarios.entries()) {
-  const x=ok(await call(i%2?rust:dotnet,'/api/scenarios',{scenario},guestOne));
+  const response=await call(i%2?rust:dotnet,'/api/scenarios',{scenario},guestOne);
+  assert.equal(response.status,200,scenario+': '+JSON.stringify(response.data));
+  const x=response.data;
   assert.equal(x.scenario,scenario);
   assert(x.result&&x.trace.length>=2,scenario);
 }
