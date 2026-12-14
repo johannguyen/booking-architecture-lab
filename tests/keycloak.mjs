@@ -7,13 +7,14 @@ const redirectUri = process.env.BOOKING_TEST_REDIRECT ?? 'http://localhost:8090/
 const encode = data => new URLSearchParams(data);
 const decode = encoded => encoded.replaceAll('&amp;','&').replaceAll('&#38;','&').replaceAll('&#x26;','&');
 
-export async function humanToken(username,password) {
+export async function humanToken(username,password,options={}) {
   assert(password,'Set the demo password in .env');
+  const authIssuer=options.issuer??issuer, clientId=options.clientId??'booking-web', callback=options.redirectUri??redirectUri;
   const verifier=randomBytes(48).toString('base64url');
   const state=randomBytes(24).toString('base64url');
   const challenge=createHash('sha256').update(verifier).digest('base64url');
-  const start=await fetch(issuer+'/protocol/openid-connect/auth?'+encode({
-    client_id:'booking-web',response_type:'code',redirect_uri:redirectUri,scope:'openid',
+  const start=await fetch(authIssuer+'/protocol/openid-connect/auth?'+encode({
+    client_id:clientId,response_type:'code',redirect_uri:callback,scope:'openid',
     state,code_challenge:challenge,code_challenge_method:'S256',prompt:'login',
   }),{redirect:'manual',signal:timeout()});
   assert.equal(start.status,200,'Expected the Keycloak realm login page');
@@ -21,18 +22,18 @@ export async function humanToken(username,password) {
   const html=await start.text();
   const action=html.match(/<form\b[^>]*\baction="([^"]*\/login-actions\/authenticate[^"]*)"/i)?.[1];
   assert(action,'Keycloak sign-in form not found');
-  const loginUrl = new URL(decode(action),issuer);
-  assert.equal(loginUrl.origin,new URL(issuer).origin);
+  const loginUrl = new URL(decode(action),authIssuer);
+  assert.equal(loginUrl.origin,new URL(authIssuer).origin);
   const end=await fetch(loginUrl,{method:'POST',redirect:'manual',headers:{cookie:cookies},
     body:encode({username,password,credentialId:''}),signal:timeout()});
   assert([302,303].includes(end.status),'Demo user sign-in failed');
   const returned=new URL(end.headers.get('location')??'');
-  assert.equal(returned.origin,new URL(redirectUri).origin);
+  assert.equal(returned.origin,new URL(callback).origin);
   assert.equal(returned.searchParams.get('state'),state);
   const code=returned.searchParams.get('code');
   assert(code,'Missing code in Keycloak callback');
-  const token=await fetch(issuer+'/protocol/openid-connect/token',{method:'POST',body:encode({
-    grant_type:'authorization_code',client_id:'booking-web',redirect_uri:redirectUri,code,code_verifier:verifier,
+  const token=await fetch(authIssuer+'/protocol/openid-connect/token',{method:'POST',body:encode({
+    grant_type:'authorization_code',client_id:clientId,redirect_uri:callback,code,code_verifier:verifier,
   }),signal:timeout()});
   assert.equal(token.status,200,'Authorization code exchange failed');
   const {access_token}=await token.json();
@@ -40,9 +41,9 @@ export async function humanToken(username,password) {
   return access_token;
 }
 
-export async function machineToken(clientId,secret) {
+export async function machineToken(clientId,secret,authIssuer=issuer) {
   assert(secret,'Test client secret must be loaded from .env');
-  const response=await fetch(issuer+'/protocol/openid-connect/token',{method:'POST',body:encode({
+  const response=await fetch(authIssuer+'/protocol/openid-connect/token',{method:'POST',body:encode({
     grant_type:'client_credentials',client_id:clientId,client_secret:secret,
   }),signal:timeout()});
   assert.equal(response.status,200,'Service token request failed');

@@ -2,14 +2,14 @@ USE BookingLab;
 GO
 CREATE OR ALTER PROCEDURE booking.Reserve
  @customer uniqueidentifier,@quote uniqueidentifier,@request uniqueidentifier,@mode varchar(8)='normal',
- @id uniqueidentifier OUTPUT,@status varchar(28) OUTPUT,@code int OUTPUT
+ @id uniqueidentifier OUTPUT,@status varchar(28) OUTPUT,@code int OUTPUT,@paymentMode varchar(8)='bundled'
 AS
 BEGIN
  SET NOCOUNT ON;
  DECLARE @quoted uniqueidentifier,@room int,@start date,@end date,@amount int,@currency char(3),@guests int,@expires datetime2,
   @account bigint,@lock int,@resource nvarchar(255)=CONCAT('booking.request:',CONVERT(varchar(36),@customer),':',CONVERT(varchar(36),@request));
  SET @id=NULL; SET @status=NULL;
- IF @request IS NULL OR @quote IS NULL OR @customer IS NULL BEGIN SET @code=400; RETURN; END;
+ IF @request IS NULL OR @quote IS NULL OR @customer IS NULL OR @paymentMode NOT IN('bundled','hosted') BEGIN SET @code=400; RETURN; END;
  BEGIN TRY
   BEGIN TRAN;
   EXEC @lock=sys.sp_getapplock @Resource=@resource,@LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=5000;
@@ -22,11 +22,13 @@ BEGIN
   BEGIN SET @code=409; COMMIT; RETURN; END;
   SELECT @account=BankAccount FROM booking.Customer WHERE Id=@customer;
   SET @id=NEWID(); SET @status='PendingPayment';
-  INSERT booking.Reservation(Id,CustomerId,QuoteId,RequestId,RoomId,CheckIn,CheckOut,Guests,Amount,Currency,Status,ExpiresAt)
-  VALUES(@id,@customer,@quote,@request,@room,@start,@end,@guests,@amount,@currency,@status,DATEADD(minute,2,SYSUTCDATETIME()));
+  IF @paymentMode='bundled' AND @account IS NULL BEGIN SET @code=409; COMMIT; RETURN; END;
+  INSERT booking.Reservation(Id,CustomerId,QuoteId,RequestId,RoomId,CheckIn,CheckOut,Guests,Amount,Currency,Status,ExpiresAt,PaymentMode)
+  VALUES(@id,@customer,@quote,@request,@room,@start,@end,@guests,@amount,@currency,@status,DATEADD(minute,2,SYSUTCDATETIME()),@paymentMode);
   INSERT booking.Night(RoomId,Night,ReservationId) SELECT @room,Night,@id FROM booking.Nights(@start,@end);
   INSERT booking.PaymentJob(Id,ReservationId,Operation,FromAccount,ToAccount,Amount,Mode)
-  VALUES(NEWID(),@id,'pay',@account,100000000001,@amount,@mode);
+  VALUES(NEWID(),@id,IIF(@paymentMode='hosted','checkout','pay'),
+    IIF(@paymentMode='hosted',0,@account),IIF(@paymentMode='hosted',0,100000000001),@amount,@mode);
   COMMIT; SET @code=202;
  END TRY
  BEGIN CATCH

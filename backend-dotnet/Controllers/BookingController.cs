@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using BookingLab.Auth;
 using BookingLab.Data;
+using BookingLab.Payments;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -11,7 +12,7 @@ namespace BookingLab.Controllers;
 [ApiController]
 [Route("api")]
 [RequestSizeLimit(32768)]
-public sealed class BookingController(ProcedureGateway db, ILogger<BookingController> logger) : ControllerBase
+public sealed class BookingController(ProcedureGateway db, PaymentProfile paymentProfile, ILogger<BookingController> logger) : ControllerBase
 {
     [AllowAnonymous]
     [HttpGet("health")]
@@ -95,6 +96,7 @@ public sealed class BookingController(ProcedureGateway db, ILogger<BookingContro
                 {
                     if (item.Name.Equals("subject", StringComparison.OrdinalIgnoreCase) ||
                         item.Name.Equals("token", StringComparison.OrdinalIgnoreCase) ||
+                        item.Name.Equals("paymentMode", StringComparison.OrdinalIgnoreCase) ||
                         item.Name.Equals("requestId", StringComparison.OrdinalIgnoreCase))
                         continue;
                     if (!names.Add(item.Name))
@@ -103,6 +105,7 @@ public sealed class BookingController(ProcedureGateway db, ILogger<BookingContro
                 }
             }
             if (subject is not null) json.WriteString("subject", subject);
+            json.WriteString("paymentMode", paymentProfile.Mode);
             if (requestId is not null) json.WriteString("requestId", requestId);
             json.WriteEndObject();
         }

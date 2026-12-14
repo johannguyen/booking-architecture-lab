@@ -119,7 +119,6 @@ services:
     depends_on:
       dotnet: {condition: service_started}
       rust: {condition: service_started}
-      bank: {condition: service_started}
     ports:
       - "127.0.0.1:${BOOKING_PORT:-8090}:8080"
       - "127.0.0.1:${BOOKING_DOTNET_PORT:-8091}:8081"

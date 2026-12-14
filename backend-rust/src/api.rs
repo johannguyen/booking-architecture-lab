@@ -20,23 +20,68 @@ use crate::{
 
 const MAX_JSON: usize = 32 * 1024;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaymentMode {
+    #[default]
+    Bundled,
+    Hosted,
+}
+
+impl PaymentMode {
+    pub fn from_env() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        match std::env::var("BOOKING_PAYMENT_MODE") {
+            Ok(raw) => Ok(Self::parse(Some(&raw))?),
+            Err(std::env::VarError::NotPresent) => Ok(Self::default()),
+            Err(std::env::VarError::NotUnicode(_)) => {
+                Err("BOOKING_PAYMENT_MODE must be bundled or hosted".into())
+            }
+        }
+    }
+
+    fn parse(value: Option<&str>) -> Result<Self, &'static str> {
+        match value.map(str::trim) {
+            None => Ok(Self::default()),
+            Some(text) if text.eq_ignore_ascii_case("bundled") => Ok(Self::Bundled),
+            Some(text) if text.eq_ignore_ascii_case("hosted") => Ok(Self::Hosted),
+            Some(_) => Err("BOOKING_PAYMENT_MODE must be bundled or hosted"),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Bundled => "bundled",
+            Self::Hosted => "hosted",
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Api {
     db: Database,
     auth: Auth,
+    payment_mode: PaymentMode,
 }
 
-pub fn router(db: Database, auth: Auth) -> Router {
+pub fn router(db: Database, auth: Auth, payment_mode: PaymentMode) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/{resource}", get(read).post(write))
         .fallback(|| async { problem(StatusCode::NOT_FOUND, "Endpoint not found.") })
         .layer(DefaultBodyLimit::max(MAX_JSON))
-        .with_state(Api { db, auth })
+        .with_state(Api {
+            db,
+            auth,
+            payment_mode,
+        })
 }
 
 async fn health(State(api): State<Api>) -> Response {
-    execute(api.db, "health", "{}".to_owned()).await
+    execute(
+        api.db,
+        "health",
+        json!({"paymentMode": api.payment_mode.as_str()}).to_string(),
+    )
+    .await
 }
 
 async fn read(
@@ -50,7 +95,7 @@ async fn read(
                 Ok(subject) => subject,
                 Err(denial) => return denied(denial),
             };
-            run_authorized(api.db, action, headers, Map::new(), &subject).await
+            run_authorized(api, action, headers, Map::new(), &subject).await
         }
         None => problem(StatusCode::NOT_FOUND, "Endpoint not found."),
     }
@@ -90,7 +135,7 @@ impl<'de> Deserialize<'de> for RequestFields {
 }
 
 fn trusted_field(name: &str) -> bool {
-    ["token", "subject", "roles", "requestId"]
+    ["token", "subject", "roles", "requestId", "paymentMode"]
         .iter()
         .any(|field| name.eq_ignore_ascii_case(field))
 }
@@ -111,7 +156,7 @@ async fn write(
     };
     match body {
         Ok(Json(RequestFields(fields))) => {
-            run_authorized(api.db, action, headers, fields, &subject).await
+            run_authorized(api, action, headers, fields, &subject).await
         }
         Err(err) if err.status() == StatusCode::PAYLOAD_TOO_LARGE => {
             problem(StatusCode::PAYLOAD_TOO_LARGE, "Request is too large.")
@@ -146,17 +191,17 @@ fn action(resource: &str, writes: bool) -> Option<&'static str> {
 }
 
 async fn run_authorized(
-    db: Database,
+    api: Api,
     action: &str,
     headers: HeaderMap,
     fields: Map<String, Value>,
     subject: &str,
 ) -> Response {
-    let payload = match trusted_payload(&headers, fields, subject) {
+    let payload = match trusted_payload(&headers, fields, subject, api.payment_mode) {
         Ok(payload) => payload,
         Err(message) => return problem(StatusCode::BAD_REQUEST, message),
     };
-    execute(db, action, payload).await
+    execute(api.db, action, payload).await
 }
 
 async fn execute(db: Database, action: &str, payload: String) -> Response {
@@ -177,9 +222,14 @@ fn trusted_payload(
     headers: &HeaderMap,
     mut fields: Map<String, Value>,
     subject: &str,
+    payment_mode: PaymentMode,
 ) -> Result<String, &'static str> {
     fields.retain(|name, _| !trusted_field(name));
     fields.insert("subject".into(), Value::String(subject.to_owned()));
+    fields.insert(
+        "paymentMode".into(),
+        Value::String(payment_mode.as_str().to_owned()),
+    );
     let mut keys = headers.get_all("idempotency-key").iter();
     if let Some(key) = keys.next() {
         if keys.next().is_some() {
@@ -268,11 +318,39 @@ mod tests {
         fields.insert("rooms".into(), json!([4, 8]));
         let mut headers = HeaderMap::new();
         headers.insert("x-account-token", HeaderValue::from_static("real"));
-        let payload = trusted_payload(&headers, fields, "verified").unwrap();
+        let payload = trusted_payload(&headers, fields, "verified", PaymentMode::Bundled).unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&payload).unwrap(),
-            json!({"subject":"verified","rooms":[4,8]})
+            json!({"subject":"verified","rooms":[4,8],"paymentMode":"bundled"})
         );
+    }
+
+    #[test]
+    fn only_server_configuration_sets_payment_mode() {
+        let submitted = serde_json::from_str::<RequestFields>(
+            r#"{"pAyMeNtMoDe":"bundled","paymentMode":"bundled","roomId":1}"#,
+        )
+        .unwrap();
+        assert_eq!(submitted.0.len(), 1);
+        let mut headers = HeaderMap::new();
+        headers.insert("idempotency-key", HeaderValue::from_static("keep-this-key"));
+        let payload =
+            trusted_payload(&headers, submitted.0, "customer", PaymentMode::Hosted).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&payload).unwrap(),
+            json!({"subject":"customer","paymentMode":"hosted","requestId":"keep-this-key","roomId":1})
+        );
+    }
+
+    #[test]
+    fn payment_mode_defaults_only_when_configuration_is_absent() {
+        assert_eq!(PaymentMode::parse(None), Ok(PaymentMode::Bundled));
+        assert_eq!(
+            PaymentMode::parse(Some(" HoStEd ")),
+            Ok(PaymentMode::Hosted)
+        );
+        assert!(PaymentMode::parse(Some("")).is_err());
+        assert!(PaymentMode::parse(Some("third-party")).is_err());
     }
 
     #[test]
@@ -285,7 +363,7 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.append("idempotency-key", HeaderValue::from_static("left"));
         headers.append("idempotency-key", HeaderValue::from_static("right"));
-        assert!(trusted_payload(&headers, Map::new(), "verified").is_err());
+        assert!(trusted_payload(&headers, Map::new(), "verified", PaymentMode::Bundled).is_err());
     }
 
     #[test]

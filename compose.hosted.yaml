@@ -1,0 +1,27 @@
+# Use with compose.yaml. Start the standalone Bank Lab on the identity network first.
+services:
+  bank:
+    profiles: [bundled-only]
+  bank-init:
+    profiles: [bundled-only]
+  bank-worker:
+    profiles: [bundled-only]
+  rail:
+    profiles: [bundled-only]
+  dotnet:
+    environment:
+      BOOKING_PAYMENT_MODE: hosted
+  rust:
+    environment:
+      BOOKING_PAYMENT_MODE: hosted
+  booking-worker:
+    environment:
+      BOOKING_PAYMENT_MODE: hosted
+      HostedBank__Url: http://lab-bank-gateway:8080
+      HostedBank__TokenEndpoint: http://lab-keycloak:8080/realms/banking-lab/protocol/openid-connect/token
+      HostedBank__ClientId: booking-checkout
+      HostedBank__ClientSecret: "${BOOKING_CHECKOUT_SECRET:?Run node scripts/setup-auth.mjs}"
+  web:
+    environment:
+      BOOKING_PAYMENT_MODE: hosted
+      BANK_COMPARE_PORT: "${BANK_COMPARE_PORT:-8081}"

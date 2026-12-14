@@ -7,6 +7,8 @@ var role = builder.Configuration["BOOKING_ROLE"] ?? "api";
 if (role is not ("api" or "worker"))
     throw new InvalidOperationException("BOOKING_ROLE must be api or worker.");
 
+var paymentProfile = PaymentProfile.Load(builder.Configuration);
+builder.Services.AddSingleton(paymentProfile);
 builder.Services.AddControllers();
 builder.Services.AddSingleton<ProcedureGateway>();
 if (role == "api") builder.Services.AddBookingIdentity(builder.Configuration);
@@ -17,19 +19,22 @@ if (role == "worker")
     builder.Services.AddHttpClient(BankMachineTokens.Identity, client =>
         client.Timeout = TimeSpan.FromSeconds(4))
         .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
-    foreach (var identity in new[] { BankMachineTokens.Payment, BankMachineTokens.Provision })
+    foreach (var identity in new[] { BankMachineTokens.Payment, BankMachineTokens.Provision, BankMachineTokens.Checkout })
     {
         builder.Services.AddHttpClient(identity, client =>
         {
-            var url = builder.Configuration["BankUrl"] ?? "http://bank:8080";
+            var hosted = identity == BankMachineTokens.Checkout;
+            var url = hosted ? builder.Configuration["HostedBank:Url"] : builder.Configuration["BankUrl"] ?? "http://bank:8080";
+            if (string.IsNullOrWhiteSpace(url))
+                throw new InvalidOperationException("HostedBank__Url must be configured for hosted checkout.");
             client.BaseAddress = BookingIdentity.RequireEndpoint(url.TrimEnd('/') + "/",
-                builder.Configuration.GetValue<bool>("Auth:AllowHttpMetadata"), "BankUrl");
+                builder.Configuration.GetValue<bool>("Auth:AllowHttpMetadata"), hosted ? "HostedBank:Url" : "BankUrl");
             client.Timeout = TimeSpan.FromSeconds(10);
         }).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
             .AddHttpMessageHandler(provider => new BankBearerHandler(provider.GetRequiredService<BankMachineTokens>(), identity));
     }
     builder.Services.AddHostedService<PaymentWorker>();
-    builder.Services.AddHostedService<AccountProvisioner>();
+    if (paymentProfile.Mode == "bundled") builder.Services.AddHostedService<AccountProvisioner>();
 }
 
 var app = builder.Build();

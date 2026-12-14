@@ -83,6 +83,20 @@ BEGIN
  CREATE INDEX IX_ProvisionJob_Queue ON booking.ProvisionJob(NextAt,LeaseUntil) WHERE CompletedAt IS NULL;
 END;
 GO
+IF COL_LENGTH('booking.Reservation','PaymentMode') IS NULL
+ ALTER TABLE booking.Reservation ADD PaymentMode varchar(8) NOT NULL CONSTRAINT DF_Reservation_PaymentMode DEFAULT 'bundled';
+GO
+DECLARE @oldPaymentCheck sysname;
+SELECT @oldPaymentCheck=name FROM sys.check_constraints
+ WHERE parent_object_id=OBJECT_ID('booking.PaymentJob') AND definition LIKE '%Operation%' AND definition NOT LIKE '%checkout%';
+IF @oldPaymentCheck IS NOT NULL
+BEGIN
+ DECLARE @drop nvarchar(300)=N'ALTER TABLE booking.PaymentJob DROP CONSTRAINT '+QUOTENAME(@oldPaymentCheck);
+ EXEC sys.sp_executesql @drop;
+END;
+IF NOT EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID('booking.PaymentJob') AND definition LIKE '%checkout%')
+ ALTER TABLE booking.PaymentJob ADD CONSTRAINT CK_PaymentJob_Operation CHECK(Operation IN('pay','refund','compensate','payout','checkout'));
+GO
 CREATE OR ALTER FUNCTION booking.Nights(@start date,@end date)
 RETURNS TABLE AS RETURN
  SELECT DATEADD(day, CONVERT(int,value), @start) AS Night

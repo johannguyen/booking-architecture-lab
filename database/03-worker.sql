@@ -46,12 +46,12 @@ BEGIN
  ELSE IF @action='claim'
  BEGIN
   DECLARE @batch TABLE(id uniqueidentifier, amount int, fromAccount bigint, toAccount bigint, mode varchar(8),
-     operation varchar(12), bankTransferId uniqueidentifier, leaseId uniqueidentifier);
+     operation varchar(12), bankTransferId uniqueidentifier, leaseId uniqueidentifier,reservationId uniqueidentifier);
   ;WITH due AS (SELECT TOP(8) * FROM booking.PaymentJob WITH(UPDLOCK,READPAST,ROWLOCK)
-   WHERE State IN('Queued','Unknown','Pending') AND NextAt<=@now AND (LeaseUntil IS NULL OR LeaseUntil<=@now)
+   WHERE State IN('Queued','Unknown','AwaitingApproval','Pending') AND NextAt<=@now AND (LeaseUntil IS NULL OR LeaseUntil<=@now)
    ORDER BY NextAt,Id)
   UPDATE due SET LeaseId=NEWID(), LeaseUntil=DATEADD(second,90,@now), Attempts=Attempts+1
-  OUTPUT inserted.Id,inserted.Amount,inserted.FromAccount,inserted.ToAccount,inserted.Mode,inserted.Operation,inserted.BankTransferId,inserted.LeaseId INTO @batch;
+  OUTPUT inserted.Id,inserted.Amount,inserted.FromAccount,inserted.ToAccount,inserted.Mode,inserted.Operation,inserted.BankTransferId,inserted.LeaseId,inserted.ReservationId INTO @batch;
   SET @body=(SELECT * FROM @batch FOR JSON PATH);
  END
  ELSE IF @action='apply'
@@ -59,13 +59,32 @@ BEGIN
   SET @id=TRY_CONVERT(uniqueidentifier,JSON_VALUE(@payload,'$.id'));
   SELECT @rid=ReservationId,@prior=State,@op=Operation,@amount=Amount,@payer=FromAccount,@merchant=ToAccount
    FROM booking.PaymentJob WITH(UPDLOCK) WHERE Id=@id AND LeaseId=@lease;
-  IF @rid IS NOT NULL AND @prior NOT IN('Settled','Rejected','Returned')
+  IF @rid IS NOT NULL AND @prior NOT IN('Settled','Rejected','Expired','Returned')
   BEGIN
    SELECT @rs=Status FROM booking.Reservation WITH(UPDLOCK) WHERE Id=@rid;
-   SET @reported=CASE WHEN @reported IN('Settled','Rejected','Returned','Pending') THEN @reported ELSE 'Unknown' END;
+   SET @reported=CASE WHEN @reported IN('Settled','Rejected','Expired','Returned','Pending','AwaitingApproval') THEN @reported ELSE 'Unknown' END;
    UPDATE booking.PaymentJob SET State=@reported,BankTransferId=COALESCE(@bank,BankTransferId),
     NextAt=DATEADD(second,IIF(Attempts>12,30,2),@now),LeaseId=NULL,LeaseUntil=NULL WHERE Id=@id;
-   IF @op='pay' AND @reported='Settled'
+   IF @op='checkout' AND @rs='PendingPayment'
+   BEGIN
+    IF @reported='Settled'
+    BEGIN
+     IF EXISTS(SELECT 1 FROM booking.Reservation r WHERE r.Id=@rid AND
+       (SELECT COUNT(*) FROM booking.Night n WHERE n.ReservationId=r.Id)=DATEDIFF(day,r.CheckIn,r.CheckOut))
+     BEGIN
+      UPDATE booking.Reservation SET Status='Confirmed' WHERE Id=@rid;
+      INSERT booking.HostLedger(ReservationId,Kind,Amount) VALUES(@rid,'earned',@amount);
+      INSERT booking.Event(Kind,ReservationId,Payload) VALUES('confirmation',@rid,N'{}');
+     END
+     ELSE UPDATE booking.Reservation SET Status='PaymentReview' WHERE Id=@rid;
+    END
+    ELSE IF @reported IN('Rejected','Expired','Returned')
+    BEGIN
+     UPDATE booking.Reservation SET Status=IIF(@reported='Expired','Expired','Declined') WHERE Id=@rid;
+     DELETE booking.Night WHERE ReservationId=@rid;
+    END;
+   END
+   ELSE IF @op='pay' AND @reported='Settled'
    BEGIN
     IF @rs='PendingPayment'
     BEGIN
@@ -103,7 +122,7 @@ BEGIN
     OUTPUT inserted.ReservationId INTO @expired
     FROM booking.PaymentJob p
     JOIN booking.Reservation r ON r.Id=p.ReservationId
-    WHERE p.Operation='pay' AND p.State='Queued' AND p.Attempts=0 AND r.Status='PendingPayment' AND r.ExpiresAt<=@now;
+    WHERE p.Operation IN('pay','checkout') AND p.State='Queued' AND p.Attempts=0 AND r.Status='PendingPayment' AND r.ExpiresAt<=@now;
   UPDATE r SET Status='Expired' FROM booking.Reservation r JOIN @expired e ON e.Id=r.Id;
   DELETE n FROM booking.Night n JOIN @expired e ON e.Id=n.ReservationId;
   DECLARE @e uniqueidentifier,@kind varchar(24),@data nvarchar(max);

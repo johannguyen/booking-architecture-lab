@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 const required = name => {
   const value=process.env[name];
@@ -64,7 +65,7 @@ writeFileSync(target,JSON.stringify({
     resource('booking-api'),resource(paymentsApi),...bankFragment.clients.map(c=>({...c,fullScopeAllowed:false})),
     {clientId:'booking-web',enabled:true,publicClient:true,protocol:'openid-connect',standardFlowEnabled:true,
      directAccessGrantsEnabled:false,implicitFlowEnabled:false,fullScopeAllowed:false,
-     redirectUris:origins.map(o=>o+'/'),webOrigins:origins,
+     redirectUris:origins.flatMap(o=>[o+'/',o+'/payment-return']),webOrigins:origins,
      attributes:{'pkce.code.challenge.method':'S256','post.logout.redirect.uris':origins.map(o=>o+'/').join('##')},
      protocolMappers:[audience('booking-api')]},
     service('booking-worker',required('BOOKING_WORKER_CLIENT_SECRET')),
@@ -78,3 +79,33 @@ writeFileSync(target,JSON.stringify({
     account('booking-worker',bank.slice(0,3)),account('booking-provisioner',['accounts:write']),
   ],
 },null,2),{mode:0o644});
+
+// The production-style lab uses a distinct bank issuer and authentication session.
+const checkoutRoles=['intents:create','intents:read'];
+const bankRealm={
+  ...bankFragment,
+  realm:'banking-lab',
+  displayName:'Simulated Bank — payment approval',
+  clients:[
+    ...bankFragment.clients.map(c=>c.clientId==='bank-web'
+      ? {...c,fullScopeAllowed:false,redirectUris:c.redirectUris.flatMap(uri=>[uri,uri+'approve-payment'])}
+      : {...c,fullScopeAllowed:false}),
+    {...service('booking-checkout',required('BOOKING_CHECKOUT_SECRET')),protocolMappers:[audience('bank-api')]},
+  ],
+  roles:{client:{'bank-api':[
+    ...bankFragment.roles.client['bank-api'],...checkoutRoles.map(name=>({name})),
+  ]}},
+  clientScopeMappings:{'bank-api':[
+    {client:'bank-web',roles:['customer']},
+    {client:'bank-integration',roles:['dashboard:read','accounts:read','accounts:write','transfers:create','transfers:read','transfers:return']},
+    {client:'bank-readonly',roles:['accounts:read']},
+    {client:'booking-checkout',roles:checkoutRoles},
+  ]},
+  users:[...bankFragment.users.map(user=>user.username==='bank-demo'
+    ? {...user,id:'33333333-3333-4333-8333-333333333333'}
+    : user.username==='bank-other' ? {...user,id:'44444444-4444-4444-8444-444444444444'} : user),{
+    username:'service-account-booking-checkout',enabled:true,serviceAccountClientId:'booking-checkout',
+    clientRoles:{'bank-api':checkoutRoles},
+  }],
+};
+writeFileSync(join(dirname(target),'banking-lab-realm.json'),JSON.stringify(bankRealm,null,2),{mode:0o644});

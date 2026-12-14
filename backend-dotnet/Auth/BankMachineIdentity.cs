@@ -8,32 +8,39 @@ namespace BookingLab.Auth;
 internal sealed class BankMachineTokens(IHttpClientFactory clients, IConfiguration config, TimeProvider time)
 {
     internal const string Payment = "booking-bank";
+    internal const string Checkout = "booking-hosted-bank";
     internal const string Provision = "booking-bank-provision";
     internal const string Identity = "booking-bank-identity";
 
     private readonly Slot payments = new();
     private readonly Slot provisioning = new();
+    private readonly Slot checkout = new();
 
     internal async Task<MachineToken> Get(string role, string? rejected, CancellationToken cancellation)
     {
-        var provision = role == Provision;
-        var slot = provision ? provisioning : payments;
+        var (slot, idKey, secretKey, endpointKey, expected) = role switch
+        {
+            Provision => (provisioning, "BankAuth:ProvisionClientId", "BankAuth:ProvisionClientSecret", "BankAuth:TokenEndpoint", "booking-provisioner"),
+            Checkout => (checkout, "HostedBank:ClientId", "HostedBank:ClientSecret", "HostedBank:TokenEndpoint", "booking-checkout"),
+            Payment => (payments, "BankAuth:ClientId", "BankAuth:ClientSecret", "BankAuth:TokenEndpoint", "booking-worker"),
+            _ => throw new InvalidOperationException("Unknown bank service identity."),
+        };
         await slot.Guard.WaitAsync(cancellation);
         try
         {
             if (slot.Current is { } current && slot.RefreshAt > time.GetUtcNow() && current != rejected)
                 return new(current, true);
             slot.Current = null;
-            var clientId = config[provision ? "BankAuth:ProvisionClientId" : "BankAuth:ClientId"];
-            var secret = config[provision ? "BankAuth:ProvisionClientSecret" : "BankAuth:ClientSecret"];
-            var endpoint = config["BankAuth:TokenEndpoint"];
+            var clientId = config[idKey];
+            var secret = config[secretKey];
+            var endpoint = config[endpointKey];
             if (string.IsNullOrEmpty(clientId) || string.IsNullOrEmpty(secret) || string.IsNullOrEmpty(endpoint))
                 throw new HttpRequestException("Bank service identity is not configured.");
-            if (clientId != (provision ? "booking-provisioner" : "booking-worker"))
+            if (clientId != expected)
                 throw new HttpRequestException("Unexpected bank service identity.");
 
             var address = BookingIdentity.RequireEndpoint(endpoint,
-                config.GetValue<bool>("Auth:AllowHttpMetadata"), "BankAuth:TokenEndpoint");
+                config.GetValue<bool>("Auth:AllowHttpMetadata"), endpointKey);
             using var client = clients.CreateClient(Identity);
             using var form = new FormUrlEncodedContent(new Dictionary<string, string>
             {
@@ -82,7 +89,7 @@ internal sealed class BankBearerHandler(BankMachineTokens tokens, string role) :
         var current = await tokens.Get(role, null, cancellation);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", current.Value);
         var response = await base.SendAsync(request, cancellation);
-        if (response.StatusCode != HttpStatusCode.Unauthorized || !current.Reused)
+        if (response.StatusCode != HttpStatusCode.Unauthorized || (!current.Reused && role != BankMachineTokens.Checkout))
             return response;
 
         response.Dispose();

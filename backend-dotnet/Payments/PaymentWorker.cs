@@ -42,14 +42,16 @@ public sealed class PaymentWorker(ProcedureGateway db, IHttpClientFactory client
         var claims = JsonSerializer.Deserialize<PaymentClaim[]>(result.Body, BankClient.Json) ??
             throw new JsonException("Invalid worker claim response.");
         if (claims.Length == 0) return;
-        using var http = clients.CreateClient(BankMachineTokens.Payment);
-        var bank = new BankClient(http);
         await Parallel.ForEachAsync(claims, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = cancellation },
             async (claim, ct) =>
             {
                 try
                 {
-                    var outcome = await bank.Reconcile(claim, ct);
+                    var checkout = claim.Operation == "checkout";
+                    using var http = clients.CreateClient(checkout ? BankMachineTokens.Checkout : BankMachineTokens.Payment);
+                    var outcome = checkout
+                        ? await new HostedBankClient(http).Reconcile(claim, ct)
+                        : await new BankClient(http).Reconcile(claim, ct);
                     var payload = JsonSerializer.Serialize(new
                     {
                         id = claim.Id, state = outcome.State, bankTransferId = outcome.BankTransferId, leaseId = claim.LeaseId,
