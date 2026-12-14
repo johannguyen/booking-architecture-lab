@@ -23,8 +23,8 @@ const MAX_JSON: usize = 32 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PaymentMode {
-    #[default]
     Bundled,
+    #[default]
     Hosted,
 }
 
@@ -56,11 +56,56 @@ impl PaymentMode {
     }
 }
 
+fn valid_bank_url(value: &str, allow_http: bool, is_return: bool) -> bool {
+    let Ok(url) = reqwest::Url::parse(value) else {
+        return false;
+    };
+    let allowed_scheme = url.scheme() == "https"
+        || (allow_http
+            && url.scheme() == "http"
+            && url.host_str().is_some_and(|host| {
+                host == "localhost"
+                    || (!is_return && host == "host.docker.internal")
+                    || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+            }));
+    allowed_scheme
+        && url.host_str().is_some()
+        && url.port() != Some(0)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && (!is_return || url.path() == "/payment-return")
+}
+
+fn hosted_payments_configured() -> bool {
+    let enabled = |key| {
+        std::env::var(key).is_ok_and(|value| value.trim().eq_ignore_ascii_case("true"))
+    };
+    let optional = |key, policy: fn(&str) -> bool| match std::env::var(key) {
+        Ok(value) => policy(&value),
+        Err(std::env::VarError::NotPresent) => true,
+        Err(std::env::VarError::NotUnicode(_)) => false,
+    };
+    let allow_http = enabled("BANK_ALLOW_INSECURE_HTTP");
+    let valid_return = match std::env::var("BOOKING_BANK_RETURN_URL") {
+        Ok(value) => value.is_empty() || valid_bank_url(&value, allow_http, true),
+        Err(std::env::VarError::NotPresent) => true,
+        Err(std::env::VarError::NotUnicode(_)) => false,
+    };
+    enabled("BANK_MERCHANT_CONFIGURED")
+        && std::env::var("BANK_API_URL").is_ok_and(|value| valid_bank_url(&value, allow_http, false))
+        && std::env::var("BANK_TOKEN_ENDPOINT").is_ok_and(|value| valid_bank_url(&value, allow_http, false))
+        && optional("BANK_MERCHANT_CLIENT_ID", |value| !value.trim().is_empty())
+        && valid_return
+}
+
 #[derive(Clone)]
 struct Api {
     db: Database,
     auth: Auth,
     payment_mode: PaymentMode,
+    payments_configured: bool,
     cache: Cache,
 }
 
@@ -75,6 +120,7 @@ pub fn router(db: Database, auth: Auth, payment_mode: PaymentMode, cache: Cache)
             db,
             auth,
             payment_mode,
+            payments_configured: hosted_payments_configured(),
             cache,
         })
 }
@@ -213,6 +259,15 @@ async fn run_authorized(
     fields: Map<String, Value>,
     subject: &str,
 ) -> Response {
+    if action == "reserve" && api.payment_mode == PaymentMode::Hosted && !api.payments_configured {
+        return json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({
+                "error": "Payments not configured. This app's operator must connect a Bank merchant account.",
+                "code": "PAYMENTS_NOT_CONFIGURED"
+            }),
+        );
+    }
     let payload = match trusted_payload(&headers, fields, subject, api.payment_mode) {
         Ok(payload) => payload,
         Err(message) => return problem(StatusCode::BAD_REQUEST, message),
@@ -386,7 +441,7 @@ mod tests {
 
     #[test]
     fn payment_mode_defaults_only_when_configuration_is_absent() {
-        assert_eq!(PaymentMode::parse(None), Ok(PaymentMode::Bundled));
+        assert_eq!(PaymentMode::parse(None), Ok(PaymentMode::Hosted));
         assert_eq!(
             PaymentMode::parse(Some(" HoStEd ")),
             Ok(PaymentMode::Hosted)
@@ -406,6 +461,18 @@ mod tests {
         headers.append("idempotency-key", HeaderValue::from_static("left"));
         headers.append("idempotency-key", HeaderValue::from_static("right"));
         assert!(trusted_payload(&headers, Map::new(), "verified", PaymentMode::Bundled).is_err());
+    }
+
+    #[test]
+    fn provider_urls_keep_insecure_opt_in_local_and_callbacks_fixed() {
+        assert!(valid_bank_url("https://bank.example:443/api", false, false));
+        assert!(valid_bank_url("http://host.docker.internal:8191/realms/banking-lab", true, false));
+        assert!(!valid_bank_url("http://host.docker.internal:8191", false, false));
+        assert!(!valid_bank_url("http://bank.example", true, false));
+        assert!(!valid_bank_url("https://bank.example:0", true, false));
+        assert!(valid_bank_url("https://booking.example/payment-return", false, true));
+        assert!(!valid_bank_url("https://booking.example/payment-return?url=evil", false, true));
+        assert!(!valid_bank_url("http://host.docker.internal/payment-return", true, true));
     }
 
     #[test]

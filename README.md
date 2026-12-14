@@ -6,7 +6,6 @@ A local, production-pattern booking system on **React + TypeScript**, two indepe
 
 ```sh
 node scripts/setup-auth.mjs
-docker compose -f identity.compose.yaml up -d   # Start once, for all labs
 docker compose up --build -d
 ```
 
@@ -16,7 +15,7 @@ docker compose up --build -d
 | http://localhost:8091 | .NET only |
 | http://localhost:8092 | Rust only |
 
-Both booking backends start in the **same booking Compose project**. The separate identity project starts one Keycloak at [localhost:8190](http://localhost:8190) for Booking, standalone Bank Lab, and any later lab. Sign in with **guest-one**, **guest-two**, or **operator** using the corresponding local password from your ignored `.env`. Create a test profile and wait for the booking worker to provision its funded bank wallet. Choose a city, room, and dates; get a quote and confirm. Only the operator can change pricing, import channel bookings or request payouts. Use **Interruption lab** to run isolated exercises. No scenario changes your real demo reservation, sends an email or charges a real account. If a port is already in use, edit the port values in `.env` (see `.env.example`). If an older lab started its own Keycloak, stop that instance first without deleting its volumes. Configure ports before initial Keycloak realm import; changing them later also requires updating the client allowlists. Restarting does not overwrite existing realm credentials. On Apple Silicon SQL Server targets AMD64 emulation; an x86-64 Docker machine is preferable for repeatable CI.
+Both backends share one Booking database and can serve the same frontend. Booking has its own Keycloak at [localhost:8190](http://localhost:8190). Use `user1` or `guest-one` with the corresponding password in Booking's local, ignored `.env`. Search, price quotes, and customer profiles work without Bank. The regular stack does not contain a Bank. Use the hosted setup below to enable payment, or explicitly run `docker compose -f compose.yaml -f compose.bundled.yaml up --build -d` for the older isolated interruption exercises.
 
 ## What to inspect
 
@@ -25,7 +24,7 @@ Both booking backends start in the **same booking Compose project**. The separat
 - `frontend/`: one responsive TypeScript UI for all entry points.
 - `database/`: schema, atomic inventory and pricing procedures, worker jobs, API contract and isolated scenarios.
 - `vendor/bank/`: pinned copy of the demo bank lab. Booking sends JSON over HTTP to the bank, which operates its own ledger, worker and rail simulator.
-- `identity/`: the shared architecture-labs realm used by both apps. The browser uses authorization code + PKCE, and server-side bank calls use separate payment and provisioning clients. No bank credentials or arbitrary bank-account attachment are available to the browser.
+- `identity/`: the independent Booking realm and demo users. The browser uses authorization code + PKCE, and server-side bank calls use separate payment and provisioning clients. No bank credentials or arbitrary bank-account attachment are available to the browser.
 - `gateway/`: Nginx routing and fallback. It does not replay a POST once sent; preserve the idempotency key and retry explicitly if the outcome is uncertain.
 - `tests/full-stack.mjs`: two-port contract and race checks, simulated payment and refund, and failover verification in GitHub Actions.
 
@@ -35,29 +34,17 @@ See [architecture and scenario details](docs/architecture.md).
 
 This is a runnable lab with production design patterns, not a production deployment. Keycloak browser login and service identities are real; the local Keycloak development mode, pre-created demo users and simulated bank are not production infrastructure. Countries are seeded catalog data; all money is test EUR, stored in integer cents. The confirmation mailbox is simulated, and regional failover scenarios model decisions inside one database; this Compose stack is not geographically replicated. The SQL database and workers are shared infrastructure, not independent per API.
 
-## Bank-hosted approval demo
+## Connect Booking to Bank
 
-The optional hosted setup uses the **separate Bank Lab** rather than Booking's bundled simulator. It is still all simulated money. Use the matching Bank Lab source that implements payment intents.
+Booking starts on its own and lets users browse inventory without Bank credentials. To enable checkout, [register the merchant in Bank Lab](https://github.com/johannguyen/bank-architecture-lab/blob/main/docs/register-a-merchant.md), then put the issued Bank URLs, client ID and secret in **Booking's** local `.env`. Follow [Configure bank payments](docs/configure-bank.md) for the exact commands and tests. Bank is a separate deployment with its own issuer and database. Booking calls Bank over HTTP locally or HTTPS in a deployed environment, not over a shared Docker network.
 
-1. In Booking, run `node scripts/setup-auth.mjs`, then `docker compose -f identity.compose.yaml up -d keycloak` and `docker compose -f identity.compose.yaml run --rm --no-deps identity-demo-upgrade`. One Keycloak process serves the Booking realm `architecture-labs` and the distinct Bank realm `banking-lab`.
-2. From the updated standalone Bank Lab, stop any older Bank container using port 8081, then run `docker compose -p bank-hosted up --build -d`. The new project name retains your old Bank demo data separately. Its private Docker gateway alias is `lab-bank-gateway`; the bank approval page opens at `http://localhost:8081`.
-3. If the bundled Booking app is running, stop it without deleting its volumes. From Booking run:
-   ```sh
-   docker compose -p booking-hosted -f compose.yaml -f compose.hosted.yaml up --build -d
-   ```
-4. Open [Booking](http://localhost:8090) and follow [Test it locally](#test-it-locally). Sign into each app separately; both demo logins use the local `LAB_DEMO_PASSWORD`.
-
-Booking starts an idempotent payment intent and polls its settled/declined outcome using a narrowly scoped service credential. Only the authenticated bank customer can authorize the debit. Booking never sees the bank token or account number, and browser redirects do not authorize or confirm anything. Declined or expired bank intents release inventory. Ambiguous bank responses keep the booking pending. The Bank credits the simulated `bookingapp` account. Booking schedules a full host payout for **5 minutes after checkout** (11:00 UTC on the checkout date for these demo listings). Before a payout is queued, **Cancel and refund** returns the full amount to the original payer. A payout already queued or settled blocks that cancellation; post-payout disputes and host clawbacks are outside the hosted flow. The existing bundled scenarios still demonstrate a post-payout refund adjustment.
-
-The existing bundled mode still runs with the regular Booking Compose file. If upgrading an already imported identity volume, add exact `/payment-return` redirects to the `booking-web` client for your configured Booking ports; existing realms are not overwritten on restart. The new `banking-lab` realm is imported if absent. Do not remove application data volumes to make identity config changes.
-
-Once both stacks are up, `node --env-file=.env tests/hosted-checkout.mjs` checks the two issuers, payer-only approval, exactly one debit across Bank API runtimes, confirmed Booking settlement, and decline releasing the room.
+Once configured, Booking opens an idempotent payment intent. The customer signs in at Bank and explicitly approves. Bank credits the registered `bookingapp` account; Booking confirms from Bank's server-to-server status, not from the browser return. Booking requests the host payout 5 minutes after the scheduled 11:00 UTC checkout. A full refund before payout returns to the original payer.
 
 ### Demo users and rental catalog
 
 The seeded catalog adds 63 priced apartments across 21 cities in 17 countries. Each belongs to `host1`, `host2`, or `host3`. Prices and settlement are in simulated EUR throughout the lab. For a known example, **Tammer Ranta** in Tampere belongs to **host1** and starts at **€120/night**.
 
-Read the shared demo password from `LAB_DEMO_PASSWORD` in Booking's local, ignored `.env`. The two independent sign-ins use the same local sample password, not a shared token.
+For each sign-in, read `LAB_DEMO_PASSWORD` from that service's own local, ignored `.env`. Bank and Booking generate their passwords separately and do not share an issuer or token.
 
 | Login | Bank demo PIN | Starting balance on a fresh Bank DB |
 | --- | --- | ---: |
@@ -72,7 +59,7 @@ The PIN is only a local demo confirmation, not a replacement for Bank sign-in. `
 1. Open [Booking](http://localhost:8090), sign in as `user1`, and create a profile if prompted. Search Tampere, quote Tammer Ranta, and reserve.
 2. Select **Continue to Bank**. Sign into Bank as `user1`, select that user's simulated account, enter `1111`, and approve. Return to Booking and wait for **Confirmed**. The guest balance falls and `bookingapp` is credited; `host1` is not paid yet.
 3. Select **Cancel and refund** → **Confirm refund**. Wait for **Refunded**, then verify the original payer's balance is restored. The refund is not sent twice if the request is retried.
-4. To test payout without waiting for a future stay, run the automated test against a disposable lab database started with the `booking-hosted` Compose project name. It creates its own reservations and changes one test reservation's checkout timestamp in SQL (there is no clock override in the customer API):
+4. To test payout without waiting for a future stay, run the automated test against a disposable lab database. See [the test commands](docs/configure-bank.md#verify) for the distinct credentials the test needs. It creates its own reservations and changes one test reservation's checkout timestamp in SQL (there is no clock override in the customer API):
 
    ```bash
    BOOKING_TEST_ADVANCE_LOCAL_DB=1 node --env-file=.env tests/hosted-lifecycle.mts
@@ -105,4 +92,4 @@ docker compose --profile search-index up --build -d
 BOOKING_TEST_SEARCH_INDEX=1 node --env-file=.env tests/search-cache.mts
 ```
 
-For the cross-lab hosted setup, keep its Compose project and both Compose files; add the same profile when starting Booking. The optional switch avoids running a JVM just to try checkout on a smaller Docker machine. Do not expose this development OpenSearch node to the internet.
+For hosted checkout, add the same profile when starting Booking; Bank runs separately. The optional switch avoids running a JVM just to try checkout on a smaller Docker machine. Do not expose this development OpenSearch node to the internet.

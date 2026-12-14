@@ -1,0 +1,74 @@
+# Explicit test-only add-on: docker compose -f compose.yaml -f compose.bundled.yaml up --build
+# Use a separate -p / COMPOSE_PROJECT_NAME when switching modes with persistent lab data.
+services:
+  identity-init:
+    environment:
+      BOOKING_BUNDLED_PAYMENTS: "true"
+      BOOKING_WORKER_CLIENT_SECRET: "${BOOKING_WORKER_CLIENT_SECRET:?Run node scripts/setup-auth.mjs}"
+      BOOKING_PROVISION_CLIENT_SECRET: "${BOOKING_PROVISION_CLIENT_SECRET:?Run node scripts/setup-auth.mjs}"
+  dotnet:
+    environment:
+      BOOKING_PAYMENT_MODE: bundled
+  rust:
+    environment:
+      BOOKING_PAYMENT_MODE: bundled
+  booking-worker:
+    depends_on:
+      bank: {condition: service_started}
+    environment:
+      BOOKING_PAYMENT_MODE: bundled
+      BankUrl: http://bank:8080
+      Auth__AllowHttpMetadata: "true"
+      BankAuth__TokenEndpoint: http://keycloak:8080/realms/architecture-labs/protocol/openid-connect/token
+      BankAuth__ClientId: booking-worker
+      BankAuth__ClientSecret: "${BOOKING_WORKER_CLIENT_SECRET:?Run node scripts/setup-auth.mjs}"
+      BankAuth__ProvisionClientId: booking-provisioner
+      BankAuth__ProvisionClientSecret: "${BOOKING_PROVISION_CLIENT_SECRET:?Run node scripts/setup-auth.mjs}"
+  web:
+    environment:
+      BOOKING_PAYMENT_MODE: bundled
+  bank-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64
+    depends_on:
+      sql: {condition: service_healthy}
+    environment:
+      SQLCMDPASSWORD: "${BOOKING_SQL_PASSWORD:-BookingSql_OnlyLocal1!}"
+      BANK_APP_PASSWORD: "${BANK_APP_PASSWORD:-BankApi_OnlyLocal1!}"
+      RAIL_APP_PASSWORD: "${RAIL_APP_PASSWORD:-BankRail_OnlyLocal1!}"
+    volumes: ["./vendor/bank/database:/database:ro"]
+    entrypoint: ["/bin/sh", "/database/init.sh"]
+  rail:
+    image: booking-lab-banksim:local
+    build: ./vendor/bank/backend
+    depends_on:
+      bank-init: {condition: service_completed_successfully}
+    environment:
+      LabRole: Rail
+      ConnectionStrings__Lab: "Server=sql;Database=RailLab;User ID=lab_rail;Password=${RAIL_APP_PASSWORD:-BankRail_OnlyLocal1!};Encrypt=True;TrustServerCertificate=True"
+  bank:
+    networks: [default, identity]
+    image: booking-lab-banksim:local
+    build: ./vendor/bank/backend
+    depends_on:
+      bank-init: {condition: service_completed_successfully}
+      rail: {condition: service_started}
+    environment:
+      RailUrl: http://rail:8080
+      Auth__Issuer: "${BOOKING_IDENTITY_ORIGIN:-http://localhost:${LAB_KEYCLOAK_PORT:-8190}}/realms/architecture-labs"
+      Auth__MetadataAddress: http://keycloak:8080/realms/architecture-labs/.well-known/openid-configuration
+      Auth__JwksUri: http://keycloak:8080/realms/architecture-labs/protocol/openid-connect/certs
+      Auth__Audience: booking-payments-api
+      Auth__ServiceClientIds: booking-worker,booking-provisioner
+      Auth__CustomerClientId: bank-web-not-enabled
+      Auth__AllowInsecureMetadata: "true"
+      ConnectionStrings__Lab: "Server=sql;Database=BankLab;User ID=lab_bank;Password=${BANK_APP_PASSWORD:-BankApi_OnlyLocal1!};Encrypt=True;TrustServerCertificate=True"
+  bank-worker:
+    image: booking-lab-banksim:local
+    build: ./vendor/bank/backend
+    depends_on:
+      bank: {condition: service_started}
+    environment:
+      LabRole: Worker
+      RailUrl: http://rail:8080
+      ConnectionStrings__Lab: "Server=sql;Database=BankLab;User ID=lab_bank;Password=${BANK_APP_PASSWORD:-BankApi_OnlyLocal1!};Encrypt=True;TrustServerCertificate=True"

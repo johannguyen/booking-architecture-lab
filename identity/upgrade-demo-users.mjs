@@ -1,4 +1,4 @@
-import { demoCheckoutRoles, demoUsers } from './demo-users.mjs';
+import { demoUsers } from './demo-users.mjs';
 
 const origin = new URL(process.env.KEYCLOAK_INTERNAL_URL ?? 'http://keycloak:8080').origin;
 const adminPassword = process.env.KEYCLOAK_ADMIN_PASSWORD;
@@ -117,17 +117,4 @@ for (const user of bookingUsers) {
     user.username.startsWith('host') ? [bookingCustomer, hostRole] : [bookingCustomer]);
 }
 
-const banking = 'banking-lab';
-const bankApi = await requireClient(banking, 'bank-api');
-const bookingCheckout = await requireClient(banking, 'booking-checkout');
-const bankCustomer = await role(banking, bankApi, 'customer');
-const roles = await Promise.all(demoCheckoutRoles.map(name => role(banking, bankApi, name)));
-await ensureClientScopes(banking, bookingCheckout, bankApi, roles);
-const service = await request(`${banking}/clients/${bookingCheckout}/service-account-user`);
-await ensureUserRoles(banking, service.id, bankApi, roles);
-const bankUsers = demoUsers(banking, demoPassword);
-await ensureIdentities(banking, bankUsers);
-for (const user of bankUsers) {
-  await ensureUserRoles(banking, user.id, bankApi, [bankCustomer]);
-}
-console.log('Demo identities and hosted checkout roles are ready; existing users and credentials were preserved.');
+console.log('Local Booking demo identities are ready; existing users and credentials were preserved.');

@@ -8,14 +8,14 @@ jobs:
     timeout-minutes: 30
     env:
       COMPOSE_PROFILES: search-index
+      COMPOSE_FILE: compose.yaml:compose.bundled.yaml
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - run: node scripts/setup-auth.mjs
-      - run: docker compose -f identity.compose.yaml config --quiet && docker compose config --quiet
-      - run: docker compose -f identity.compose.yaml up -d
+      - run: docker compose config --quiet
       - run: docker compose up --build -d
       - run: node --env-file=.env tests/full-stack.mjs
       - run: |
@@ -31,6 +31,6 @@ jobs:
           docker compose stop rust
           node --env-file=.env tests/full-stack.mjs dotnet-only
       - if: failure()
-        run: docker compose logs --no-color && docker compose -f identity.compose.yaml logs --no-color
+        run: docker compose logs --no-color
       - if: always()
-        run: docker compose down -v && docker compose -f identity.compose.yaml down -v
+        run: docker compose down -v

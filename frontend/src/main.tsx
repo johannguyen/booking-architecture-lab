@@ -74,6 +74,7 @@ function Workspace({ operator, username, payments, paymentReturn, onBackend }: {
   const refreshAccount = useCallback(() => setAccountRevision(x => x + 1), []);
   const ready = accountReady(account);
   const hosted = payments.paymentMode === 'hosted';
+  const paymentsConfigured = payments.paymentMode === 'bundled' || payments.paymentsConfigured;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -105,13 +106,13 @@ function Workspace({ operator, username, payments, paymentReturn, onBackend }: {
   return <>
     <nav className="tabs" aria-label="Lab views">
       <button type="button" aria-pressed={view === 'booking'} onClick={() => setView('booking')}>Booking workspace</button>
-      <button type="button" aria-pressed={view === 'scenarios'} onClick={() => setView('scenarios')}>Failure scenarios</button>
+      {!hosted && <button type="button" aria-pressed={view === 'scenarios'} onClick={() => setView('scenarios')}>Failure scenarios</button>}
     </nav>
     <div hidden={view !== 'booking'}>
       <div className="workspace">
         <div className="booking-side">
           {catalogIssue ? <section className="panel"><h2>Catalog unavailable</h2><p className="error" role="alert">{catalogIssue}</p><button className="secondary" type="button" onClick={() => setReload(x => x + 1)}>Retry</button></section>
-            : catalog ? <Booking catalog={catalog} ready={ready} hosted={hosted} onBook={refresh} onBackend={onBackend} />
+            : catalog ? <Booking catalog={catalog} ready={ready} hosted={hosted} paymentsConfigured={paymentsConfigured} onBook={refresh} onBackend={onBackend} />
             : <section className="panel" role="status">Loading catalog…</section>}
         </div>
         <div className="account-side">
@@ -122,7 +123,7 @@ function Workspace({ operator, username, payments, paymentReturn, onBackend }: {
         <Reservations rooms={catalog?.rooms ?? []} ready={ready} payments={payments} paymentReturn={paymentReturn && hosted} operator={operator} revision={revision} onRefresh={refresh} onBackend={onBackend} />
       </div>
     </div>
-    <div hidden={view !== 'scenarios'}><Scenarios onBackend={onBackend} /></div>
+    {!hosted && <div hidden={view !== 'scenarios'}><Scenarios onBackend={onBackend} /></div>}
   </>;
 }
 

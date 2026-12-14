@@ -30,3 +30,10 @@ test('suppresses consent for bundled, expired or settled records', () => {
   }
   assert.equal(approvalUrl(paymentSettings('hosted'), { ...record, status: 'Cancelled' }), null);
 });
+
+test('unconfigured hosted checkout cannot generate an approval link', () => {
+  const settings = paymentSettings('hosted', 'https://bank.example', false);
+  assert.equal(settings.paymentsConfigured, false);
+  assert.equal(approvalUrl(settings, record), null);
+  assert.throws(() => paymentSettings('hosted', 'https://bank.example', 'true'));
+});

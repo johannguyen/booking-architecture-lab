@@ -6,10 +6,11 @@ import { humanToken, inspect, machineToken } from './keycloak.mjs';
 
 const booking = 'http://localhost:8090', bookingNet = 'http://localhost:8091', bookingRust = 'http://localhost:8092';
 const bank = 'http://localhost:8081', bankNet = 'http://localhost:8082', bankRust = 'http://localhost:8083';
-const bankIssuer = 'http://localhost:8190/realms/banking-lab';
-const project = process.env.BOOKING_TEST_PROJECT ?? 'booking-hosted';
+const bankIssuer = process.env.BOOKING_TEST_BANK_ISSUER ?? 'http://localhost:8191/realms/banking-lab';
+const project = process.env.BOOKING_TEST_PROJECT ?? 'booking-architecture-lab';
 const password = process.env.LAB_DEMO_PASSWORD;
-assert(password, 'Run setup-auth.mjs, then use node --env-file=.env.');
+const bankPassword = process.env.BANK_TEST_DEMO_PASSWORD;
+assert(password && bankPassword, 'Load Booking .env and set BANK_TEST_DEMO_PASSWORD from the separate Bank sandbox.');
 assert.equal(process.env.BOOKING_TEST_ADVANCE_LOCAL_DB, '1', 'Run only on a disposable local lab: this test changes one checkout timestamp.');
 assert(/^[a-z0-9][a-z0-9_-]*$/.test(project));
 
@@ -46,12 +47,12 @@ async function until<T>(read: () => Promise<T>, check: (res: T) => boolean, labe
 const users = ['user1', 'user2', 'user3', 'host1', 'host2', 'host3'] as const;
 const bankOptions = { issuer: bankIssuer, clientId: 'bank-web', redirectUri: bank + '/' };
 const bookingTokens = await Promise.all(users.map(user => humanToken(user, password)));
-const bankTokens = await Promise.all([...users, 'bookingapp'].map(user => humanToken(user, password, bankOptions)));
+const bankTokens = await Promise.all([...users, 'bookingapp'].map(user => humanToken(user, bankPassword, bankOptions)));
 assert.equal(new Set(bookingTokens.map(t => inspect(t).sub)).size, 6);
 assert.equal(new Set(bankTokens.map(t => inspect(t).sub)).size, 7);
 assert.notEqual(inspect(bookingTokens[0]).sub, inspect(bankTokens[0]).sub);
 const [guest] = bookingTokens, [payer, wrongPayer] = bankTokens;
-const checkout = await machineToken('booking-checkout', process.env.BOOKING_CHECKOUT_SECRET, bankIssuer);
+const checkout = await machineToken('booking-checkout', process.env.BANK_MERCHANT_CLIENT_SECRET ?? process.env.BOOKING_CHECKOUT_SECRET, bankIssuer);
 
 const numbers = [299999999771, 299999999772, 299999999773, 299999999781, 299999999782, 299999999783, 299999999988];
 const balances = () => Promise.all(bankTokens.map((token, i) => request<{available:number}>(bank, '/api/accounts/' + numbers[i], token).then(ok).then(x => x.available)));
@@ -126,7 +127,7 @@ function simulateCheckout(minutesAgo: 4 | 6) {
   SET CheckoutAt=DATEADD(minute,-${minutesAgo},SYSUTCDATETIME())
   WHERE Id='${payout.id}' AND Status='Confirmed' AND PaymentMode='hosted';
   IF @@ROWCOUNT <> 1 THROW 51000, 'Expected one test reservation', 1;`;
-  execFileSync('docker', ['compose','-p',project,'-f','compose.yaml','-f','compose.hosted.yaml','exec','-T','sql',
+  execFileSync('docker', ['compose','-p',project,'-f','compose.yaml','exec','-T','sql',
     'sh','-c','exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b -I -d BookingLab -Q "$1"','lab',query],
   {stdio:'inherit',timeout:15000});
 }
