@@ -1,0 +1,12 @@
+{
+  "keys": [
+    {
+      "kty": "RSA",
+      "n": "8wvadDJPtFBbbNBQn8vNBIrvV9HUfjaaLHoBl7EphebvG-HDSXKWBiXlNy8m7MAZlJ3m3wVlJFhPqUp7HPxhDFFYE_vaIPejaW6TJz86sRxZWwPLPlP7zsNLvD4Xf8cpaXPuDiK7xFrKpsIHzl8OUfE6djLQC3an8fQSV5SAKGS_ye7JGWsXllk4Oc3np-4HHnDVnRf8S3u3aUquT72FWgoWb3hZv2icSxyFmJAEfskMqY6E6--mNpmVRnE5BBvRBl2Fc1KEPrGoz9htGuB3jUF3hDDE8RlxPXDUAyQfMn5Z_yCBQbzgkRX8WfAoXN6KTnRJSdbjR7nFIymXEKNYcw",
+      "e": "AQAB",
+      "kid": "booking-test-rsa",
+      "alg": "RS256",
+      "use": "sig"
+    }
+  ]
+}

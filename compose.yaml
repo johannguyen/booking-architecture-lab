@@ -1,0 +1,136 @@
+name: booking-architecture-lab
+x-reservation-db: &reservation-db "Server=sql;Database=BookingLab;User ID=booking_api;Password=${BOOKING_API_PASSWORD:-BookingApi_OnlyLocal1!};Encrypt=True;TrustServerCertificate=True"
+x-backend: &backend
+  depends_on:
+    sql-init: {condition: service_completed_successfully}
+  restart: unless-stopped
+x-booking-oidc: &booking-oidc
+  Auth__Issuer: http://localhost:${LAB_KEYCLOAK_PORT:-8190}/realms/architecture-labs
+  Auth__MetadataAddress: http://lab-keycloak:8080/realms/architecture-labs/.well-known/openid-configuration
+  Auth__JwksUri: http://lab-keycloak:8080/realms/architecture-labs/protocol/openid-connect/certs
+  Auth__Audience: booking-api
+  Auth__WebClient: booking-web
+  Auth__AllowHttpMetadata: "true"
+services:
+  sql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: "${BOOKING_SQL_PASSWORD:-BookingSql_OnlyLocal1!}"
+    volumes: [booking-data:/var/opt/mssql]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' -b >/dev/null"]
+      interval: 3s
+      timeout: 5s
+      retries: 45
+      start_period: 20s
+  sql-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64
+    depends_on:
+      sql: {condition: service_healthy}
+    environment:
+      SQLCMDPASSWORD: "${BOOKING_SQL_PASSWORD:-BookingSql_OnlyLocal1!}"
+      BOOKING_API_PASSWORD: "${BOOKING_API_PASSWORD:-BookingApi_OnlyLocal1!}"
+      BOOKING_WORKER_PASSWORD: "${BOOKING_WORKER_PASSWORD:-BookingWorker_OnlyLocal1!}"
+    volumes: ["./database:/database:ro"]
+    entrypoint: ["/bin/sh", "/database/init.sh"]
+  bank-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64
+    depends_on:
+      sql: {condition: service_healthy}
+    environment:
+      SQLCMDPASSWORD: "${BOOKING_SQL_PASSWORD:-BookingSql_OnlyLocal1!}"
+      BANK_APP_PASSWORD: "${BANK_APP_PASSWORD:-BankApi_OnlyLocal1!}"
+      RAIL_APP_PASSWORD: "${RAIL_APP_PASSWORD:-BankRail_OnlyLocal1!}"
+    volumes: ["./vendor/bank/database:/database:ro"]
+    entrypoint: ["/bin/sh", "/database/init.sh"]
+  rail:
+    image: booking-lab-banksim:local
+    build: ./vendor/bank/backend
+    depends_on:
+      bank-init: {condition: service_completed_successfully}
+    environment:
+      LabRole: Rail
+      ConnectionStrings__Lab: "Server=sql;Database=RailLab;User ID=lab_rail;Password=${RAIL_APP_PASSWORD:-BankRail_OnlyLocal1!};Encrypt=True;TrustServerCertificate=True"
+  bank:
+    networks: [default, identity]
+    image: booking-lab-banksim:local
+    build: ./vendor/bank/backend
+    depends_on:
+      bank-init: {condition: service_completed_successfully}
+      rail: {condition: service_started}
+    environment:
+      RailUrl: http://rail:8080
+      Auth__Issuer: http://localhost:${LAB_KEYCLOAK_PORT:-8190}/realms/architecture-labs
+      Auth__MetadataAddress: http://lab-keycloak:8080/realms/architecture-labs/.well-known/openid-configuration
+      Auth__JwksUri: http://lab-keycloak:8080/realms/architecture-labs/protocol/openid-connect/certs
+      Auth__Audience: booking-payments-api
+      Auth__ServiceClientIds: booking-worker,booking-provisioner
+      Auth__CustomerClientId: bank-web-not-enabled
+      Auth__AllowInsecureMetadata: "true"
+      ConnectionStrings__Lab: "Server=sql;Database=BankLab;User ID=lab_bank;Password=${BANK_APP_PASSWORD:-BankApi_OnlyLocal1!};Encrypt=True;TrustServerCertificate=True"
+  bank-worker:
+    image: booking-lab-banksim:local
+    build: ./vendor/bank/backend
+    depends_on:
+      bank: {condition: service_started}
+    environment:
+      LabRole: Worker
+      RailUrl: http://rail:8080
+      ConnectionStrings__Lab: "Server=sql;Database=BankLab;User ID=lab_bank;Password=${BANK_APP_PASSWORD:-BankApi_OnlyLocal1!};Encrypt=True;TrustServerCertificate=True"
+  dotnet:
+    networks: [default, identity]
+    <<: *backend
+    image: booking-lab-dotnet:local
+    build: ./backend-dotnet
+    environment:
+      <<: *booking-oidc
+      ConnectionStrings__Booking: *reservation-db
+  rust:
+    networks: [default, identity]
+    <<: *backend
+    build: ./backend-rust
+    environment:
+      <<: *booking-oidc
+      ConnectionStrings__Booking: *reservation-db
+  booking-worker:
+    networks: [default, identity]
+    <<: *backend
+    image: booking-lab-dotnet:local
+    build: ./backend-dotnet
+    environment:
+      BOOKING_ROLE: worker
+      BankUrl: http://bank:8080
+      Auth__AllowHttpMetadata: "true"
+      BankAuth__TokenEndpoint: http://lab-keycloak:8080/realms/architecture-labs/protocol/openid-connect/token
+      BankAuth__ClientId: booking-worker
+      BankAuth__ClientSecret: "${BOOKING_WORKER_CLIENT_SECRET:?Run node scripts/setup-auth.mjs}"
+      BankAuth__ProvisionClientId: booking-provisioner
+      BankAuth__ProvisionClientSecret: "${BOOKING_PROVISION_CLIENT_SECRET:?Run node scripts/setup-auth.mjs}"
+      ConnectionStrings__Booking: "Server=sql;Database=BookingLab;User ID=booking_worker;Password=${BOOKING_WORKER_PASSWORD:-BookingWorker_OnlyLocal1!};Encrypt=True;TrustServerCertificate=True"
+  web:
+    build: ./frontend
+    environment:
+      LAB_KEYCLOAK_PORT: "${LAB_KEYCLOAK_PORT:-8190}"
+    depends_on:
+      dotnet: {condition: service_started}
+      rust: {condition: service_started}
+      bank: {condition: service_started}
+    ports:
+      - "127.0.0.1:${BOOKING_PORT:-8090}:8080"
+      - "127.0.0.1:${BOOKING_DOTNET_PORT:-8091}:8081"
+      - "127.0.0.1:${BOOKING_RUST_PORT:-8092}:8082"
+    volumes:
+      - "./gateway/default.conf:/etc/nginx/conf.d/default.conf:ro"
+      - "./gateway/25-auth-config.sh:/docker-entrypoint.d/25-auth-config.sh:ro"
+    restart: unless-stopped
+volumes:
+  booking-data:
+networks:
+  identity:
+    name: architecture-identity
+    external: true

@@ -1,0 +1,252 @@
+USE BookingLab;
+GO
+CREATE OR ALTER PROCEDURE booking.Api @action nvarchar(32),@payload nvarchar(max)
+AS
+BEGIN
+ SET NOCOUNT ON; SET XACT_ABORT ON;
+ DECLARE @code int=200,@body nvarchar(max),@error nvarchar(200),@today date=CONVERT(date,SYSUTCDATETIME()),
+  @id uniqueidentifier,@state varchar(28),@customer uniqueidentifier,@acct bigint,
+  @rq uniqueidentifier=TRY_CONVERT(uniqueidentifier,JSON_VALUE(@payload,'$.requestId')),
+  @subject nvarchar(4000)=JSON_VALUE(@payload,'$.subject'),@name nvarchar(4000)=TRIM(JSON_VALUE(@payload,'$.name')),
+  @room int=TRY_CONVERT(int,JSON_VALUE(@payload,'$.roomId')),@city int=TRY_CONVERT(int,JSON_VALUE(@payload,'$.cityId')),
+  @start date=TRY_CONVERT(date,JSON_VALUE(@payload,'$.checkIn'),23),@end date=TRY_CONVERT(date,JSON_VALUE(@payload,'$.checkOut'),23),
+  @guests int=TRY_CONVERT(int,JSON_VALUE(@payload,'$.guests')),@amount int,@curr char(3),@expiry datetime2,
+  @reservation uniqueidentifier=TRY_CONVERT(uniqueidentifier,JSON_VALUE(@payload,'$.reservationId'));
+ SELECT @customer=Id,@acct=BankAccount FROM booking.Customer WHERE OidcSubject=@subject;
+ IF @action NOT IN('health') AND (@subject IS NULL OR LEN(@subject) NOT BETWEEN 1 AND 255)
+ BEGIN SELECT 401 AS StatusCode,N'{"error":"A verified Keycloak subject is required."}' AS Body; RETURN; END;
+ IF @action IN('quote','reserve','message','review','cancel','payout') AND (@customer IS NULL OR @acct IS NULL)
+ BEGIN SELECT 409 AS StatusCode,N'{"error":"Set up your demo account and wait until it is ready."}' AS Body; RETURN; END;
+ IF @action IN('quote','search','channel') AND (@start IS NULL OR @end IS NULL OR @start<@today OR DATEDIFF(day,@start,@end) NOT BETWEEN 1 AND 30)
+ BEGIN SELECT 400 AS StatusCode,N'{"error":"Choose a future stay of 1–30 nights."}' AS Body; RETURN; END;
+ IF @action IN('quote','search') AND (@guests IS NULL OR @guests NOT BETWEEN 1 AND 12)
+ BEGIN SELECT 400 AS StatusCode,N'{"error":"Choose 1–12 guests."}' AS Body; RETURN; END;
+ IF @action='health' SET @body=N'{"status":"ok"}';
+ ELSE IF @action='catalog'
+ SET @body=(SELECT
+  JSON_QUERY((SELECT Code AS code,Name AS name FROM booking.Country ORDER BY Name FOR JSON PATH)) AS countries,
+  JSON_QUERY((SELECT Id AS id,CountryCode AS countryCode,Name AS name FROM booking.City ORDER BY Name FOR JSON PATH)) AS cities,
+  JSON_QUERY((SELECT Id AS id,CityId AS cityId,Name AS name,Price AS price,Currency AS currency,Capacity AS capacity
+   FROM booking.Room WHERE IsFixture=0 ORDER BY Name FOR JSON PATH)) AS rooms
+  FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+ ELSE IF @action='accounts'
+ SET @body=(SELECT JSON_QUERY((SELECT Id AS id,Name AS name,BankAccount AS bankAccount,IIF(BankAccount IS NULL,'Pending','Ready') AS status FROM booking.Customer WHERE Id=@customer FOR JSON PATH,INCLUDE_NULL_VALUES)) AS accounts FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+ ELSE IF @action='createAccount'
+ BEGIN
+  IF @name IS NULL OR LEN(@name) NOT BETWEEN 1 AND 80
+   BEGIN SET @code=400; SET @error=N'Provide a demo account name (1–80 characters).'; END
+  ELSE
+  BEGIN
+   DECLARE @profileLock int,@profileResource nvarchar(255)=CONCAT('booking.profile:',CONVERT(varchar(64),HASHBYTES('SHA2_256',@subject),2));
+   BEGIN TRAN;
+   EXEC @profileLock=sys.sp_getapplock @Resource=@profileResource,@LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=5000;
+   IF @profileLock<0 THROW 51000,'Could not claim customer profile.',1;
+   SELECT @id=Id FROM booking.Customer WHERE OidcSubject=@subject;
+   IF @id IS NULL
+   BEGIN
+    SET @id=NEWID();
+    INSERT booking.Customer(Id,Name,BankAccount,TokenHash,OidcSubject) VALUES(@id,@name,NULL,CRYPT_GEN_RANDOM(32),@subject);
+    INSERT booking.ProvisionJob(Id) VALUES(@id);
+    SET @code=202;
+   END;
+   SET @body=(SELECT Id AS id,Name AS name,BankAccount AS bankAccount,IIF(BankAccount IS NULL,'Pending','Ready') AS status
+      FROM booking.Customer WHERE Id=@id FOR JSON PATH,WITHOUT_ARRAY_WRAPPER,INCLUDE_NULL_VALUES);
+   COMMIT;
+  END
+ END
+ ELSE IF @action='search'
+ SET @body=(SELECT JSON_QUERY((SELECT TOP(100) r.Id AS id,r.CityId AS cityId,r.Name AS name,r.Price AS price,
+   r.Currency AS currency,r.Capacity AS capacity, rate.Amount AS amount, ISNULL(g.ReviewCount,0) AS reviewCount,
+   CAST(CAST(g.RatingSum AS decimal(10,2))/NULLIF(g.ReviewCount,0) AS decimal(4,2)) AS rating
+   FROM booking.Room r LEFT JOIN booking.Rating g ON g.RoomId=r.Id
+   CROSS APPLY(SELECT COALESCE(SUM(p.Price),0)+(DATEDIFF(day,@start,@end)-COUNT(p.Price))*r.Price AS Amount FROM booking.Nights(@start,@end) n
+    LEFT JOIN booking.PriceProjection p ON p.RoomId=r.Id AND p.Night=n.Night) rate
+   WHERE r.IsFixture=0 AND (@city IS NULL OR r.CityId=@city) AND r.Capacity>=@guests
+   AND NOT EXISTS(SELECT 1 FROM booking.Night n WHERE n.RoomId=r.Id AND n.Night>=@start AND n.Night<@end)
+   ORDER BY rate.Amount,r.Id FOR JSON PATH)) AS rooms FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+ ELSE IF @action='quote'
+ BEGIN
+  SELECT @curr=r.Currency,@amount=(SELECT COALESCE(SUM(COALESCE(p.ManualPrice,p.AutomaticPrice)),0)+(DATEDIFF(day,@start,@end)-COUNT(p.AutomaticPrice))*r.Price FROM booking.Nights(@start,@end) n
+   LEFT JOIN booking.NightPrice p ON p.RoomId=r.Id AND p.Night=n.Night)
+   FROM booking.Room r WHERE r.Id=@room AND r.IsFixture=0 AND r.Capacity>=@guests;
+  IF @amount IS NULL BEGIN SET @code=404; SET @error=N'Room not found for that guest count.'; END
+  ELSE IF EXISTS(SELECT 1 FROM booking.Night WHERE RoomId=@room AND Night>=@start AND Night<@end)
+   BEGIN SET @code=409; SET @error=N'Room is no longer available.'; END
+  ELSE
+  BEGIN
+   SET @id=NEWID(); SET @expiry=DATEADD(minute,2,SYSUTCDATETIME());
+   INSERT booking.Quote VALUES(@id,@customer,@room,@start,@end,@guests,@amount,@curr,@expiry);
+   SET @body=(SELECT @id AS id,@amount AS amount,@curr AS currency,CONVERT(varchar(33),@expiry,126)+'Z' AS expiresAt FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+  END
+ END
+ ELSE IF @action='reserve'
+ BEGIN
+  DECLARE @quote uniqueidentifier=TRY_CONVERT(uniqueidentifier,JSON_VALUE(@payload,'$.quoteId'));
+  EXEC booking.Reserve @customer,@quote,@rq,'normal',@id OUTPUT,@state OUTPUT,@code OUTPUT;
+  IF @code=400 SET @error=N'A quote and UUID Idempotency-Key are required.';
+  ELSE IF @code=409 SET @error=N'Quote expired, dates unavailable, or request key conflicts. Refresh and retry.';
+  ELSE SET @body=(SELECT @id AS id,@state AS status FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+ END
+ ELSE IF @action='reservations'
+ SET @body=(SELECT JSON_QUERY((SELECT TOP(100) r.Id AS id,r.RoomId AS roomId,r.CheckIn AS checkIn,r.CheckOut AS checkOut,r.Status AS status,
+  r.Amount AS amount,r.Currency AS currency,ISNULL(p.State,'Queued') AS paymentState,ISNULL(e.State,'Waiting') AS emailState,
+  JSON_QUERY((SELECT TOP(100) m.Sequence AS sequence,m.Text AS text,CONVERT(varchar(33),m.CreatedAt,126)+'Z' AS createdAt
+    FROM booking.Message m WHERE m.ReservationId=r.Id ORDER BY m.Sequence FOR JSON PATH)) AS messages
+  FROM booking.Reservation r LEFT JOIN booking.PaymentJob p ON p.ReservationId=r.Id AND p.Operation='pay'
+   LEFT JOIN booking.Event e ON e.ReservationId=r.Id AND e.Kind='confirmation'
+  WHERE r.CustomerId=@customer ORDER BY r.CreatedAt DESC FOR JSON PATH)) AS reservations FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+ ELSE IF @action='pricing'
+ BEGIN
+  DECLARE @date date=TRY_CONVERT(date,JSON_VALUE(@payload,'$.date'),23),@price int=TRY_CONVERT(int,JSON_VALUE(@payload,'$.price')),
+   @ver bigint=TRY_CONVERT(bigint,JSON_VALUE(@payload,'$.version')),@next bigint,@eff int,
+   @manual bit=IIF(JSON_VALUE(@payload,'$.source')='automatic',0,1);
+  IF @ver IS NULL OR @ver<0 OR @date IS NULL OR @date<@today OR (@price IS NULL AND ISNULL(JSON_VALUE(@payload,'$.clear'),'false')<>'true') OR @price NOT BETWEEN 1 AND 1000000
+   BEGIN SET @code=400; SET @error=N'Provide a date, price in cents and the expected version.'; END
+  ELSE IF NOT EXISTS(SELECT 1 FROM booking.Room WHERE Id=@room AND IsFixture=0)
+   BEGIN SET @code=404; SET @error=N'Room not found.'; END
+  ELSE
+  BEGIN
+   EXEC booking.PricePatch @room,@date,@price,@ver,@manual,@next OUTPUT,@eff OUTPUT;
+   IF @next IS NULL
+   BEGIN
+    SET @code=409;
+    SET @body=(SELECT N'Price changed. Use the current version.' AS error,
+     ISNULL(p.Version,0) AS version,COALESCE(p.ManualPrice,p.AutomaticPrice,r.Price) AS price FROM booking.Room r
+     LEFT JOIN booking.NightPrice p ON p.RoomId=r.Id AND p.Night=@date WHERE r.Id=@room FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+   END
+   ELSE SET @body=(SELECT @eff AS price,@next AS version FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+  END
+ END
+ ELSE IF @action='channelStatus'
+ SET @body=(SELECT JSON_QUERY((SELECT TOP(100) q.RoomId AS roomId,q.ChannelRef AS reference,q.CheckIn AS checkIn,q.CheckOut AS checkOut,q.State AS state
+  FROM booking.ChannelRequest q JOIN booking.Room r ON r.Id=q.RoomId AND r.IsFixture=0 ORDER BY CheckIn DESC FOR JSON PATH)) AS requests FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+ ELSE IF @action='channel'
+ BEGIN
+  DECLARE @ref nvarchar(4000)=TRIM(JSON_VALUE(@payload,'$.reference'));
+  IF @ref IS NULL OR LEN(@ref) NOT BETWEEN 1 AND 80 OR NOT EXISTS(SELECT 1 FROM booking.Room WHERE Id=@room AND IsFixture=0)
+   BEGIN SET @code=400; SET @error=N'Provide a room and channel reference.'; END
+  ELSE
+  BEGIN
+   BEGIN TRY
+   BEGIN TRAN;
+   SELECT @state=CASE WHEN CheckIn=@start AND CheckOut=@end THEN State ELSE 'ReferenceConflict' END
+   FROM booking.ChannelRequest WITH(UPDLOCK,HOLDLOCK) WHERE RoomId=@room AND ChannelRef=@ref;
+   IF @state IS NULL
+   BEGIN
+    INSERT booking.ChannelRequest VALUES(@room,@ref,@start,@end,'Imported');
+    INSERT booking.Night(RoomId,Night,ChannelRef) SELECT @room,Night,@ref FROM booking.Nights(@start,@end);
+    SET @state='Imported';
+   END;
+   COMMIT;
+   END TRY
+   BEGIN CATCH
+   IF XACT_STATE()<>0 ROLLBACK;
+   IF ERROR_NUMBER() NOT IN(2601,2627,1205) THROW;
+   SET @state='Conflict';
+   BEGIN TRAN;
+   IF NOT EXISTS(SELECT 1 FROM booking.ChannelRequest WITH(UPDLOCK,HOLDLOCK) WHERE RoomId=@room AND ChannelRef=@ref)
+    INSERT booking.ChannelRequest VALUES(@room,@ref,@start,@end,'Conflict');
+   ELSE SELECT @state=CASE WHEN CheckIn=@start AND CheckOut=@end THEN State ELSE 'ReferenceConflict' END
+     FROM booking.ChannelRequest WHERE RoomId=@room AND ChannelRef=@ref;
+   COMMIT;
+   END CATCH;
+   SET @code=IIF(@state='ReferenceConflict',409,200);
+   SET @body=(SELECT @state AS state FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+  END
+ END
+ ELSE IF @action IN('message','review','cancel','payout')
+ BEGIN
+  BEGIN TRAN;
+  SELECT @room=RoomId,@amount=Amount,@state=Status,@end=CheckOut FROM booking.Reservation WITH(UPDLOCK) WHERE Id=@reservation AND CustomerId=@customer;
+  IF @room IS NULL BEGIN SET @code=404; SET @error=N'Reservation not found.'; END
+  ELSE IF @action='message'
+  BEGIN
+   DECLARE @message nvarchar(4000)=TRIM(JSON_VALUE(@payload,'$.text')),@seq int,@priorMessage nvarchar(1000);
+   IF @rq IS NULL OR @message IS NULL OR LEN(@message) NOT BETWEEN 1 AND 1000
+    BEGIN SET @code=400; SET @error=N'Use a message of 1–1000 characters and a UUID Idempotency-Key.'; END
+   ELSE
+   BEGIN
+    SELECT @seq=Sequence,@priorMessage=Text FROM booking.Message WHERE ReservationId=@reservation AND ClientKey=@rq;
+    IF @seq IS NULL
+    BEGIN
+     UPDATE booking.Reservation SET NextMessage=NextMessage+1 WHERE Id=@reservation;
+     SELECT @seq=NextMessage FROM booking.Reservation WHERE Id=@reservation;
+     INSERT booking.Message(ReservationId,Sequence,ClientKey,Text) VALUES(@reservation,@seq,@rq,@message);
+    END
+    ELSE IF @priorMessage<>@message BEGIN SET @code=409; SET @error=N'This key was used for a different message.'; END;
+    SET @body=(SELECT @seq AS sequence FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+   END
+  END
+  ELSE IF @action='review'
+  BEGIN
+   DECLARE @stars int=TRY_CONVERT(int,JSON_VALUE(@payload,'$.stars')),@already int=(SELECT Stars FROM booking.Review WHERE ReservationId=@reservation);
+   IF @stars IS NULL OR @stars NOT BETWEEN 1 AND 5 BEGIN SET @code=400; SET @error=N'Choose 1–5 stars.'; END
+   ELSE IF @state<>'Confirmed' OR @end>@today BEGIN SET @code=409; SET @error=N'Reviews open after a confirmed stay ends.'; END
+   ELSE IF @already IS NOT NULL AND @already<>@stars BEGIN SET @code=409; SET @error=N'This stay already has a published review.'; END
+   ELSE IF @already IS NULL
+   BEGIN
+    INSERT booking.Review VALUES(@reservation,@stars);
+    INSERT booking.Event(Kind,ReservationId,Payload) SELECT 'review',@reservation,(SELECT @stars AS stars FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+   END;
+  END
+  ELSE IF @action='cancel'
+  BEGIN
+   IF @state='PendingPayment'
+   BEGIN
+    UPDATE booking.PaymentJob SET State='Rejected' WHERE ReservationId=@reservation AND Operation='pay' AND State='Queued' AND Attempts=0;
+    IF @@ROWCOUNT=1 SET @state='Cancelled'; ELSE SET @state='CancelPending';
+    UPDATE booking.Reservation SET Status=@state WHERE Id=@reservation;
+    IF @state='Cancelled' DELETE booking.Night WHERE ReservationId=@reservation;
+   END
+   ELSE IF @state='Confirmed'
+   BEGIN
+    DECLARE @transfer uniqueidentifier=(SELECT BankTransferId FROM booking.PaymentJob WHERE ReservationId=@reservation AND Operation='pay'),
+     @paid bit=IIF(EXISTS(SELECT 1 FROM booking.PaymentJob WHERE ReservationId=@reservation AND Operation='payout' AND State='Settled'),1,0);
+    IF EXISTS(SELECT 1 FROM booking.PaymentJob WHERE ReservationId=@reservation AND Operation='payout' AND State IN('Queued','Pending','Unknown'))
+    BEGIN SET @code=409; SET @error=N'Payout outcome is pending. Reconcile it before refund.'; END
+    ELSE
+    BEGIN
+     INSERT booking.HostLedger(ReservationId,Kind,Amount) VALUES(@reservation,'refundAdjustment',-@amount);
+     IF @paid=1
+      -- After payout, send a compensating merchant-to-guest transfer, not a second reversal.
+      INSERT booking.PaymentJob(Id,ReservationId,Operation,FromAccount,ToAccount,Amount,Mode)
+      VALUES(NEWID(),@reservation,'compensate',100000000001,@acct,@amount,'normal');
+     ELSE
+      INSERT booking.PaymentJob(Id,ReservationId,Operation,FromAccount,ToAccount,Amount,Mode,BankTransferId)
+      VALUES(NEWID(),@reservation,'refund',100000000001,@acct,@amount,'normal',@transfer);
+     SET @state='RefundPending'; UPDATE booking.Reservation SET Status=@state WHERE Id=@reservation;
+    END
+   END;
+   SET @body=(SELECT @state AS status FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+  END
+  ELSE IF @action='payout'
+  BEGIN
+   DECLARE @host bigint=(SELECT HostAccount FROM booking.Room WHERE Id=@room),@payoutLock int,@available bigint,@payoutAmount int, @payoutResource nvarchar(255)=CONCAT('booking.host:',(SELECT HostAccount FROM booking.Room WHERE Id=@room));
+   IF @state<>'Confirmed' OR @end>@today BEGIN SET @code=409; SET @error=N'Payouts open after a confirmed stay ends.'; END
+   ELSE IF @host=100000000001 BEGIN SET @code=409; SET @error=N'No separate host bank account is configured for this room.'; END
+   ELSE IF NOT EXISTS(SELECT 1 FROM booking.PaymentJob WHERE ReservationId=@reservation AND Operation='payout')
+   BEGIN
+    EXEC @payoutLock=sys.sp_getapplock @Resource=@payoutResource,@LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=5000;
+    IF @payoutLock<0 THROW 51000,'Could not claim payout.',1;
+    SELECT @available=COALESCE(SUM(CONVERT(bigint,h.Amount)),0) FROM booking.HostLedger h
+      JOIN booking.Reservation r ON r.Id=h.ReservationId JOIN booking.Room m ON m.Id=r.RoomId WHERE m.HostAccount=@host AND r.CheckOut<=@today;
+    SELECT @available=@available-COALESCE(SUM(CONVERT(bigint,j.Amount)),0) FROM booking.PaymentJob j
+      WHERE j.Operation='payout' AND j.ToAccount=@host AND j.State IN('Queued','Pending','Unknown');
+    SET @payoutAmount=CASE WHEN @available<1 THEN 0 WHEN @available<@amount THEN CONVERT(int,@available) ELSE @amount END;
+    IF @payoutAmount=0 BEGIN SET @code=409; SET @error=N'No positive host balance available for payout.'; END
+    ELSE INSERT booking.PaymentJob(Id,ReservationId,Operation,FromAccount,ToAccount,Amount,Mode)
+      VALUES(NEWID(),@reservation,'payout',100000000001,@host,@payoutAmount,'normal');
+   END;
+  END;
+  COMMIT;
+ END
+ ELSE IF @action='scenario'
+ BEGIN
+  DECLARE @scenario varchar(40)=JSON_VALUE(@payload,'$.scenario');
+  EXEC booking.Scenario @scenario,@code OUTPUT,@body OUTPUT;
+ END
+ ELSE BEGIN SET @code=404; SET @error=N'Unknown operation.'; END;
+ IF @error IS NOT NULL SET @body=(SELECT @error AS error FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+ SELECT @code AS StatusCode,ISNULL(@body,N'{}') AS Body;
+END;
+GO

@@ -1,0 +1,324 @@
+use std::{collections::HashSet, fmt};
+
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
+    http::{HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use serde::{
+    Deserialize, Deserializer,
+    de::{Error, MapAccess, Visitor},
+};
+use serde_json::{Map, Value, json};
+
+use crate::{
+    auth::{Auth, Denial},
+    database::{Database, Reply},
+};
+
+const MAX_JSON: usize = 32 * 1024;
+
+#[derive(Clone)]
+struct Api {
+    db: Database,
+    auth: Auth,
+}
+
+pub fn router(db: Database, auth: Auth) -> Router {
+    Router::new()
+        .route("/api/health", get(health))
+        .route("/api/{resource}", get(read).post(write))
+        .fallback(|| async { problem(StatusCode::NOT_FOUND, "Endpoint not found.") })
+        .layer(DefaultBodyLimit::max(MAX_JSON))
+        .with_state(Api { db, auth })
+}
+
+async fn health(State(api): State<Api>) -> Response {
+    execute(api.db, "health", "{}".to_owned()).await
+}
+
+async fn read(
+    State(api): State<Api>,
+    Path(resource): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    match action(&resource, false) {
+        Some(action) => {
+            let subject = match api.auth.subject(&headers, action == "channelStatus").await {
+                Ok(subject) => subject,
+                Err(denial) => return denied(denial),
+            };
+            run_authorized(api.db, action, headers, Map::new(), &subject).await
+        }
+        None => problem(StatusCode::NOT_FOUND, "Endpoint not found."),
+    }
+}
+
+struct RequestFields(Map<String, Value>);
+
+impl<'de> Deserialize<'de> for RequestFields {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectOnly;
+
+        impl<'de> Visitor<'de> for ObjectOnly {
+            type Value = RequestFields;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object without duplicate fields")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut fields = Map::new();
+                let mut names = HashSet::new();
+                while let Some((name, value)) = map.next_entry::<String, Value>()? {
+                    if trusted_field(&name) {
+                        continue;
+                    }
+                    if !names.insert(name.to_ascii_lowercase()) {
+                        return Err(A::Error::custom("Duplicate fields are not supported."));
+                    }
+                    fields.insert(name, value);
+                }
+                Ok(RequestFields(fields))
+            }
+        }
+
+        deserializer.deserialize_map(ObjectOnly)
+    }
+}
+
+fn trusted_field(name: &str) -> bool {
+    ["token", "subject", "roles", "requestId"]
+        .iter()
+        .any(|field| name.eq_ignore_ascii_case(field))
+}
+
+async fn write(
+    State(api): State<Api>,
+    Path(resource): Path<String>,
+    headers: HeaderMap,
+    body: Result<Json<RequestFields>, JsonRejection>,
+) -> Response {
+    let Some(action) = action(&resource, true) else {
+        return problem(StatusCode::NOT_FOUND, "Endpoint not found.");
+    };
+    let operator = matches!(action, "pricing" | "channel" | "payout");
+    let subject = match api.auth.subject(&headers, operator).await {
+        Ok(subject) => subject,
+        Err(denial) => return denied(denial),
+    };
+    match body {
+        Ok(Json(RequestFields(fields))) => {
+            run_authorized(api.db, action, headers, fields, &subject).await
+        }
+        Err(err) if err.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            problem(StatusCode::PAYLOAD_TOO_LARGE, "Request is too large.")
+        }
+        Err(err) if err.status() == StatusCode::UNSUPPORTED_MEDIA_TYPE => problem(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Expected application/json.",
+        ),
+        Err(_) => problem(StatusCode::BAD_REQUEST, "Invalid JSON request."),
+    }
+}
+
+fn action(resource: &str, writes: bool) -> Option<&'static str> {
+    match (writes, resource) {
+        (false, "catalog") => Some("catalog"),
+        (false, "accounts") => Some("accounts"),
+        (false, "reservations") => Some("reservations"),
+        (false, "channels") => Some("channelStatus"),
+        (true, "accounts") => Some("createAccount"),
+        (true, "search") => Some("search"),
+        (true, "quotes") => Some("quote"),
+        (true, "reservations") => Some("reserve"),
+        (true, "messages") => Some("message"),
+        (true, "reviews") => Some("review"),
+        (true, "pricing") => Some("pricing"),
+        (true, "scenarios") => Some("scenario"),
+        (true, "channels") => Some("channel"),
+        (true, "cancellations") => Some("cancel"),
+        (true, "payouts") => Some("payout"),
+        _ => None,
+    }
+}
+
+async fn run_authorized(
+    db: Database,
+    action: &str,
+    headers: HeaderMap,
+    fields: Map<String, Value>,
+    subject: &str,
+) -> Response {
+    let payload = match trusted_payload(&headers, fields, subject) {
+        Ok(payload) => payload,
+        Err(message) => return problem(StatusCode::BAD_REQUEST, message),
+    };
+    execute(db, action, payload).await
+}
+
+async fn execute(db: Database, action: &str, payload: String) -> Response {
+    match db.call(action, &payload).await {
+        Ok(reply) => from_database(reply),
+        Err(_) => {
+            // Do not log request content, credentials, or raw database errors.
+            tracing::warn!(action, "booking database unavailable");
+            problem(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Booking database unavailable. Retry writes only with the original idempotency key.",
+            )
+        }
+    }
+}
+
+fn trusted_payload(
+    headers: &HeaderMap,
+    mut fields: Map<String, Value>,
+    subject: &str,
+) -> Result<String, &'static str> {
+    fields.retain(|name, _| !trusted_field(name));
+    fields.insert("subject".into(), Value::String(subject.to_owned()));
+    let mut keys = headers.get_all("idempotency-key").iter();
+    if let Some(key) = keys.next() {
+        if keys.next().is_some() {
+            return Err("Duplicate request headers are not allowed.");
+        }
+        let key = key.to_str().map_err(|_| "Invalid request header.")?;
+        if key.len() > 256
+            || key.is_empty()
+            || key.bytes().any(|b| b <= b' ' || b >= 127 || b == b',')
+        {
+            return Err("Invalid request header.");
+        }
+        fields.insert("requestId".into(), Value::String(key.to_owned()));
+    }
+    Ok(Value::Object(fields).to_string())
+}
+
+fn denied(denial: Denial) -> Response {
+    match denial {
+        Denial::Unauthorized => {
+            let mut response = problem(
+                StatusCode::UNAUTHORIZED,
+                "A valid access token is required.",
+            );
+            response
+                .headers_mut()
+                .insert("www-authenticate", HeaderValue::from_static("Bearer"));
+            response
+        }
+        Denial::Forbidden => problem(
+            StatusCode::FORBIDDEN,
+            "This account cannot perform that action.",
+        ),
+        Denial::Unavailable => problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Sign-in verification is temporarily unavailable.",
+        ),
+    }
+}
+
+fn from_database(reply: Reply) -> Response {
+    let status = u16::try_from(reply.status)
+        .ok()
+        .and_then(|code| StatusCode::from_u16(code).ok())
+        .filter(|status| {
+            status.is_success() || status.is_client_error() || status.is_server_error()
+        });
+    match (status, serde_json::from_str::<Value>(&reply.body)) {
+        (Some(status), Ok(body)) => json_response(status, body),
+        _ => {
+            tracing::error!("booking.Api returned an invalid response");
+            problem(
+                StatusCode::BAD_GATEWAY,
+                "Invalid response from the booking database.",
+            )
+        }
+    }
+}
+
+fn json_response(status: StatusCode, body: Value) -> Response {
+    let mut response = (status, Json(body)).into_response();
+    response
+        .headers_mut()
+        .insert("x-booking-backend", HeaderValue::from_static("rust"));
+    response
+        .headers_mut()
+        .insert("cache-control", HeaderValue::from_static("no-store"));
+    response
+}
+
+fn problem(status: StatusCode, message: &str) -> Response {
+    json_response(status, json!({ "error": message }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headers_override_untrusted_identity_and_idempotency() {
+        let mut fields = Map::new();
+        fields.insert("token".into(), Value::String("forged".into()));
+        fields.insert("RequestId".into(), Value::String("forged".into()));
+        fields.insert("Subject".into(), Value::String("forged".into()));
+        fields.insert("roles".into(), json!(["operator"]));
+        fields.insert("rooms".into(), json!([4, 8]));
+        let mut headers = HeaderMap::new();
+        headers.insert("x-account-token", HeaderValue::from_static("real"));
+        let payload = trusted_payload(&headers, fields, "verified").unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&payload).unwrap(),
+            json!({"subject":"verified","rooms":[4,8]})
+        );
+    }
+
+    #[test]
+    fn ambiguous_top_level_fields_are_rejected() {
+        assert!(serde_json::from_str::<RequestFields>(r#"{"roomId":1,"RoomId":2}"#).is_err());
+    }
+
+    #[test]
+    fn duplicate_idempotency_headers_are_rejected() {
+        let mut headers = HeaderMap::new();
+        headers.append("idempotency-key", HeaderValue::from_static("left"));
+        headers.append("idempotency-key", HeaderValue::from_static("right"));
+        assert!(trusted_payload(&headers, Map::new(), "verified").is_err());
+    }
+
+    #[test]
+    fn database_reply_preserves_http_status_and_backend_identity() {
+        let reply = from_database(Reply {
+            status: 409,
+            body: r#"{"error":"Already booked."}"#.into(),
+        });
+        assert_eq!(reply.status(), StatusCode::CONFLICT);
+        assert_eq!(reply.headers()["x-booking-backend"], "rust");
+        assert_eq!(reply.headers()["cache-control"], "no-store");
+    }
+
+    #[test]
+    fn database_contract_cannot_leak_invalid_status_or_non_json() {
+        for (status, body) in [(0, "{}"), (200, "not json")] {
+            assert_eq!(
+                from_database(Reply {
+                    status,
+                    body: body.into()
+                })
+                .status(),
+                StatusCode::BAD_GATEWAY
+            );
+        }
+    }
+
+    #[test]
+    fn read_and_write_use_different_actions() {
+        assert_eq!(action("reservations", false), Some("reservations"));
+        assert_eq!(action("reservations", true), Some("reserve"));
+        assert_eq!(action("accounts", false), Some("accounts"));
+        assert_eq!(action("accounts", true), Some("createAccount"));
+        assert_eq!(action("pricing", false), None);
+    }
+}

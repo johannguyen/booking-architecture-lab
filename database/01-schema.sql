@@ -1,0 +1,90 @@
+IF DB_ID('BookingLab') IS NULL CREATE DATABASE BookingLab;
+GO
+USE BookingLab;
+GO
+IF SCHEMA_ID('booking') IS NULL EXEC('CREATE SCHEMA booking');
+GO
+IF OBJECT_ID('booking.Room','U') IS NULL
+BEGIN
+ CREATE TABLE booking.Country(Code char(2) PRIMARY KEY, Name nvarchar(60) NOT NULL);
+ CREATE TABLE booking.City(Id int PRIMARY KEY, CountryCode char(2) NOT NULL REFERENCES booking.Country(Code), Name nvarchar(80) NOT NULL);
+ CREATE TABLE booking.Room(Id int PRIMARY KEY, CityId int NOT NULL REFERENCES booking.City(Id), Name nvarchar(120) NOT NULL,
+   Price int NOT NULL CHECK(Price BETWEEN 1 AND 1000000), Capacity int NOT NULL, Currency char(3) NOT NULL DEFAULT 'EUR',
+   HostAccount bigint NOT NULL DEFAULT 200000000001, IsFixture bit NOT NULL DEFAULT 0);
+ CREATE INDEX IX_Room_City_Capacity ON booking.Room(CityId,Capacity) INCLUDE(Name,Price,Currency);
+ CREATE TABLE booking.Customer(Id uniqueidentifier PRIMARY KEY, Name nvarchar(80) NOT NULL, BankAccount bigint NULL,
+   TokenHash binary(32) NOT NULL UNIQUE, CreatedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME());
+ CREATE TABLE booking.NightPrice(RoomId int NOT NULL REFERENCES booking.Room(Id), Night date NOT NULL,
+   AutomaticPrice int NOT NULL, ManualPrice int NULL, Version bigint NOT NULL, PRIMARY KEY(RoomId,Night));
+ CREATE TABLE booking.PriceProjection(RoomId int NOT NULL, Night date NOT NULL, Price int NOT NULL, Version bigint NOT NULL,
+   PRIMARY KEY(RoomId,Night));
+ CREATE TABLE booking.Quote(Id uniqueidentifier PRIMARY KEY, CustomerId uniqueidentifier NOT NULL REFERENCES booking.Customer(Id),
+   RoomId int NOT NULL REFERENCES booking.Room(Id), CheckIn date NOT NULL, CheckOut date NOT NULL,
+   Guests int NOT NULL, Amount int NOT NULL, Currency char(3) NOT NULL, ExpiresAt datetime2 NOT NULL);
+ CREATE TABLE booking.Reservation(Id uniqueidentifier PRIMARY KEY, CustomerId uniqueidentifier NOT NULL REFERENCES booking.Customer(Id),
+   QuoteId uniqueidentifier NOT NULL UNIQUE REFERENCES booking.Quote(Id), RequestId uniqueidentifier NOT NULL,
+   RoomId int NOT NULL REFERENCES booking.Room(Id), CheckIn date NOT NULL, CheckOut date NOT NULL, Guests int NOT NULL,
+   Amount int NOT NULL, Currency char(3) NOT NULL, Status varchar(28) NOT NULL, ExpiresAt datetime2 NOT NULL,
+   CreatedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME(), NextMessage int NOT NULL DEFAULT 0,
+   UNIQUE(CustomerId,RequestId));
+ CREATE INDEX IX_Reservation_Customer ON booking.Reservation(CustomerId,CreatedAt DESC);
+ CREATE TABLE booking.Night(RoomId int NOT NULL REFERENCES booking.Room(Id), Night date NOT NULL,
+   ReservationId uniqueidentifier NULL REFERENCES booking.Reservation(Id), ChannelRef nvarchar(80) NULL,
+   PRIMARY KEY(RoomId,Night), CHECK((ReservationId IS NOT NULL AND ChannelRef IS NULL) OR (ReservationId IS NULL AND ChannelRef IS NOT NULL)));
+ CREATE INDEX IX_Night_Reservation ON booking.Night(ReservationId) WHERE ReservationId IS NOT NULL;
+ CREATE TABLE booking.ChannelRequest(RoomId int NOT NULL REFERENCES booking.Room(Id), ChannelRef nvarchar(80) NOT NULL, CheckIn date NOT NULL,
+   CheckOut date NOT NULL, State varchar(16) NOT NULL, PRIMARY KEY(RoomId,ChannelRef));
+ CREATE TABLE booking.PaymentJob(Id uniqueidentifier PRIMARY KEY, ReservationId uniqueidentifier NOT NULL REFERENCES booking.Reservation(Id),
+   Operation varchar(12) NOT NULL CHECK(Operation IN('pay','refund','compensate','payout')), FromAccount bigint NOT NULL, ToAccount bigint NOT NULL,
+   Amount int NOT NULL, Mode varchar(8) NOT NULL, State varchar(16) NOT NULL DEFAULT 'Queued',
+   BankTransferId uniqueidentifier NULL, NextAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME(),
+   LeaseId uniqueidentifier NULL, LeaseUntil datetime2 NULL, Attempts int NOT NULL DEFAULT 0,
+   UNIQUE(ReservationId,Operation));
+ CREATE INDEX IX_PaymentJob_Queue ON booking.PaymentJob(State,NextAt,LeaseUntil);
+ CREATE TABLE booking.Event(Id uniqueidentifier PRIMARY KEY DEFAULT NEWID(), Kind varchar(24) NOT NULL,
+   ReservationId uniqueidentifier NULL REFERENCES booking.Reservation(Id), Payload nvarchar(max) NOT NULL, State varchar(12) NOT NULL DEFAULT 'Queued',
+   Attempts int NOT NULL DEFAULT 0, CreatedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME());
+ CREATE INDEX IX_Event_Queue ON booking.Event(State,CreatedAt);
+ CREATE UNIQUE INDEX IX_Event_BookingEmail ON booking.Event(ReservationId,Kind) WHERE ReservationId IS NOT NULL AND Kind='confirmation';
+ CREATE TABLE booking.Mailbox(DeliveryKey uniqueidentifier PRIMARY KEY, ReservationId uniqueidentifier NOT NULL, DeliveredAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME());
+ CREATE TABLE booking.Message(ReservationId uniqueidentifier NOT NULL REFERENCES booking.Reservation(Id), Sequence int NOT NULL,
+   ClientKey uniqueidentifier NOT NULL, Text nvarchar(1000) NOT NULL, CreatedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME(),
+   PRIMARY KEY(ReservationId,Sequence), UNIQUE(ReservationId,ClientKey));
+ CREATE TABLE booking.Review(ReservationId uniqueidentifier PRIMARY KEY REFERENCES booking.Reservation(Id), Stars int NOT NULL CHECK(Stars BETWEEN 1 AND 5));
+ CREATE TABLE booking.Rating(RoomId int PRIMARY KEY REFERENCES booking.Room(Id), RatingSum int NOT NULL, ReviewCount int NOT NULL);
+ CREATE TABLE booking.ProcessedEvent(Id uniqueidentifier PRIMARY KEY, ProcessedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME());
+ CREATE TABLE booking.HostLedger(Id bigint IDENTITY PRIMARY KEY, ReservationId uniqueidentifier NOT NULL REFERENCES booking.Reservation(Id),
+   Kind varchar(20) NOT NULL, Amount int NOT NULL, CreatedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME(), UNIQUE(ReservationId,Kind));
+ CREATE TABLE booking.RegionRequest(Id uniqueidentifier PRIMARY KEY, QuoteId uniqueidentifier NOT NULL REFERENCES booking.Quote(Id),
+   Status varchar(16) NOT NULL, CreatedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME());
+ INSERT booking.Country VALUES ('FI',N'Finland'),('PT',N'Portugal'),('SE',N'Sweden');
+ INSERT booking.City VALUES (1,'FI',N'Tampere'),(2,'FI',N'Helsinki'),(3,'PT',N'Lisbon'),(4,'SE',N'Stockholm');
+ INSERT booking.Room(Id,CityId,Name,Price,Capacity) VALUES
+ (101,1,N'Tammer Ranta',12000,2),(102,1,N'Pyynikki Loft',14000,4),(103,1,N'Pispala Studio',8500,2),
+ (201,2,N'Katajanokka Courtyard',13000,2),(202,2,N'Kallio Loft',18000,4),
+ (301,3,N'Alfama Balcony',11000,4),(302,3,N'Graça Studio',8000,2),
+ (401,4,N'Södermalm Loft',14500,4),(402,4,N'Gamla Stan Guestroom',9500,2);
+ INSERT booking.Room(Id,CityId,Name,Price,Capacity,IsFixture) VALUES (9000,1,N'Isolated scenario room',12000,4,1);
+END
+GO
+IF COL_LENGTH('booking.Customer','OidcSubject') IS NULL
+BEGIN
+ ALTER TABLE booking.Customer ALTER COLUMN BankAccount bigint NULL;
+ ALTER TABLE booking.Customer ADD OidcSubject nvarchar(255) COLLATE Latin1_General_100_BIN2 NULL;
+END;
+GO
+IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('booking.Customer') AND name='UX_Customer_Oidc')
+ CREATE UNIQUE INDEX UX_Customer_Oidc ON booking.Customer(OidcSubject) WHERE OidcSubject IS NOT NULL;
+IF OBJECT_ID('booking.ProvisionJob','U') IS NULL
+BEGIN
+ CREATE TABLE booking.ProvisionJob(Id uniqueidentifier PRIMARY KEY REFERENCES booking.Customer(Id),
+   NextAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME(), LeaseId uniqueidentifier NULL, LeaseUntil datetime2 NULL,
+   Attempts int NOT NULL DEFAULT 0, CompletedAt datetime2 NULL);
+ CREATE INDEX IX_ProvisionJob_Queue ON booking.ProvisionJob(NextAt,LeaseUntil) WHERE CompletedAt IS NULL;
+END;
+GO
+CREATE OR ALTER FUNCTION booking.Nights(@start date,@end date)
+RETURNS TABLE AS RETURN
+ SELECT DATEADD(day, CONVERT(int,value), @start) AS Night
+ FROM GENERATE_SERIES(0,CASE WHEN DATEDIFF(day,@start,@end) BETWEEN 1 AND 30 THEN DATEDIFF(day,@start,@end)-1 ELSE -1 END,1);
+GO

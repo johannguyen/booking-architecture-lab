@@ -1,0 +1,144 @@
+USE BookingLab;
+GO
+CREATE OR ALTER PROCEDURE booking.ProjectPrice @room int,@night date,@price int,@version bigint
+AS
+BEGIN
+ SET NOCOUNT ON;
+ UPDATE booking.PriceProjection WITH(UPDLOCK,HOLDLOCK) SET Price=@price,Version=@version
+ WHERE RoomId=@room AND Night=@night AND Version<@version;
+ IF @@ROWCOUNT=0 AND NOT EXISTS(SELECT 1 FROM booking.PriceProjection WITH(UPDLOCK,HOLDLOCK) WHERE RoomId=@room AND Night=@night)
+   INSERT booking.PriceProjection VALUES(@room,@night,@price,@version);
+END;
+GO
+CREATE OR ALTER PROCEDURE booking.Work @action nvarchar(32),@payload nvarchar(max)
+AS
+BEGIN
+ SET NOCOUNT ON; SET XACT_ABORT ON;
+ DECLARE @now datetime2=SYSUTCDATETIME(),@body nvarchar(max)=N'{}',@code int=200,@id uniqueidentifier,@rid uniqueidentifier,
+  @bank uniqueidentifier=TRY_CONVERT(uniqueidentifier,JSON_VALUE(@payload,'$.bankTransferId')),
+  @lease uniqueidentifier=TRY_CONVERT(uniqueidentifier,JSON_VALUE(@payload,'$.leaseId')),
+  @reported varchar(20)=JSON_VALUE(@payload,'$.state'),@op varchar(12),@prior varchar(16),@rs varchar(28),@amount int,@payer bigint,@merchant bigint;
+ BEGIN TRY
+ BEGIN TRAN;
+ IF @action='claimAccounts'
+ BEGIN
+  DECLARE @profiles TABLE(id uniqueidentifier,leaseId uniqueidentifier);
+  ;WITH due AS (SELECT TOP(4) * FROM booking.ProvisionJob WITH(UPDLOCK,READPAST,ROWLOCK)
+   WHERE CompletedAt IS NULL AND NextAt<=@now AND (LeaseUntil IS NULL OR LeaseUntil<=@now) ORDER BY NextAt,Id)
+  UPDATE due SET LeaseId=NEWID(),LeaseUntil=DATEADD(second,90,@now),Attempts=Attempts+1
+  OUTPUT inserted.Id,inserted.LeaseId INTO @profiles;
+  SET @body=(SELECT p.id,p.leaseId,c.Name AS name FROM @profiles p JOIN booking.Customer c ON c.Id=p.id FOR JSON PATH);
+ END
+ ELSE IF @action='applyAccount'
+ BEGIN
+  SET @id=TRY_CONVERT(uniqueidentifier,JSON_VALUE(@payload,'$.id'));
+  DECLARE @accountNumber bigint=TRY_CONVERT(bigint,JSON_VALUE(@payload,'$.bankAccount'));
+  IF EXISTS(SELECT 1 FROM booking.ProvisionJob WITH(UPDLOCK) WHERE Id=@id AND LeaseId=@lease AND CompletedAt IS NULL)
+  BEGIN
+   IF @accountNumber>0 AND @accountNumber<>100000000001
+   BEGIN
+    UPDATE booking.Customer SET BankAccount=@accountNumber WHERE Id=@id AND BankAccount IS NULL;
+    UPDATE booking.ProvisionJob SET CompletedAt=@now,LeaseId=NULL,LeaseUntil=NULL WHERE Id=@id;
+   END
+   ELSE UPDATE booking.ProvisionJob SET NextAt=DATEADD(second,4,@now),LeaseId=NULL,LeaseUntil=NULL WHERE Id=@id;
+  END
+ END
+ ELSE IF @action='claim'
+ BEGIN
+  DECLARE @batch TABLE(id uniqueidentifier, amount int, fromAccount bigint, toAccount bigint, mode varchar(8),
+     operation varchar(12), bankTransferId uniqueidentifier, leaseId uniqueidentifier);
+  ;WITH due AS (SELECT TOP(8) * FROM booking.PaymentJob WITH(UPDLOCK,READPAST,ROWLOCK)
+   WHERE State IN('Queued','Unknown','Pending') AND NextAt<=@now AND (LeaseUntil IS NULL OR LeaseUntil<=@now)
+   ORDER BY NextAt,Id)
+  UPDATE due SET LeaseId=NEWID(), LeaseUntil=DATEADD(second,90,@now), Attempts=Attempts+1
+  OUTPUT inserted.Id,inserted.Amount,inserted.FromAccount,inserted.ToAccount,inserted.Mode,inserted.Operation,inserted.BankTransferId,inserted.LeaseId INTO @batch;
+  SET @body=(SELECT * FROM @batch FOR JSON PATH);
+ END
+ ELSE IF @action='apply'
+ BEGIN
+  SET @id=TRY_CONVERT(uniqueidentifier,JSON_VALUE(@payload,'$.id'));
+  SELECT @rid=ReservationId,@prior=State,@op=Operation,@amount=Amount,@payer=FromAccount,@merchant=ToAccount
+   FROM booking.PaymentJob WITH(UPDLOCK) WHERE Id=@id AND LeaseId=@lease;
+  IF @rid IS NOT NULL AND @prior NOT IN('Settled','Rejected','Returned')
+  BEGIN
+   SELECT @rs=Status FROM booking.Reservation WITH(UPDLOCK) WHERE Id=@rid;
+   SET @reported=CASE WHEN @reported IN('Settled','Rejected','Returned','Pending') THEN @reported ELSE 'Unknown' END;
+   UPDATE booking.PaymentJob SET State=@reported,BankTransferId=COALESCE(@bank,BankTransferId),
+    NextAt=DATEADD(second,IIF(Attempts>12,30,2),@now),LeaseId=NULL,LeaseUntil=NULL WHERE Id=@id;
+   IF @op='pay' AND @reported='Settled'
+   BEGIN
+    IF @rs='PendingPayment'
+    BEGIN
+     UPDATE booking.Reservation SET Status='Confirmed' WHERE Id=@rid;
+     INSERT booking.HostLedger(ReservationId,Kind,Amount) VALUES(@rid,'earned',@amount);
+     INSERT booking.Event(Kind,ReservationId,Payload) VALUES('confirmation',@rid,N'{}');
+    END
+    ELSE IF @rs IN('CancelPending','Expired')
+    BEGIN
+     UPDATE booking.Reservation SET Status='RefundPending' WHERE Id=@rid;
+     INSERT booking.PaymentJob(Id,ReservationId,Operation,FromAccount,ToAccount,Amount,Mode,BankTransferId)
+       VALUES(NEWID(),@rid,'refund',@merchant,@payer,@amount,'normal',@bank);
+    END
+   END
+   ELSE IF @op='pay' AND @reported IN('Rejected','Returned') AND @rs IN('PendingPayment','CancelPending','Expired')
+   BEGIN
+    UPDATE booking.Reservation SET Status=CASE WHEN @rs='CancelPending' THEN 'Cancelled' WHEN ExpiresAt<=@now THEN 'Expired' ELSE 'Declined' END WHERE Id=@rid;
+    DELETE booking.Night WHERE ReservationId=@rid;
+   END
+   ELSE IF @op IN('refund','compensate') AND @reported='Returned'
+   BEGIN
+    UPDATE booking.Reservation SET Status='Refunded' WHERE Id=@rid;
+    DELETE booking.Night WHERE ReservationId=@rid;
+   END
+   ELSE IF @op='payout' AND @reported='Settled'
+    INSERT booking.HostLedger(ReservationId,Kind,Amount)
+    VALUES(@rid,'payout',-@amount);
+  END
+ END
+ ELSE IF @action='tick'
+ BEGIN
+  DECLARE @expired TABLE(Id uniqueidentifier PRIMARY KEY);
+  -- Only jobs proven never claimed can be canceled here. An in-flight job must be reconciled.
+  UPDATE TOP(50) p SET State='Rejected'
+    OUTPUT inserted.ReservationId INTO @expired
+    FROM booking.PaymentJob p
+    JOIN booking.Reservation r ON r.Id=p.ReservationId
+    WHERE p.Operation='pay' AND p.State='Queued' AND p.Attempts=0 AND r.Status='PendingPayment' AND r.ExpiresAt<=@now;
+  UPDATE r SET Status='Expired' FROM booking.Reservation r JOIN @expired e ON e.Id=r.Id;
+  DELETE n FROM booking.Night n JOIN @expired e ON e.Id=n.ReservationId;
+  DECLARE @e uniqueidentifier,@kind varchar(24),@data nvarchar(max);
+  SELECT TOP(1) @e=Id,@rid=ReservationId,@kind=Kind,@data=Payload FROM booking.Event WITH(UPDLOCK,READPAST,ROWLOCK)
+   WHERE State='Queued' ORDER BY CreatedAt,Id;
+  IF @e IS NOT NULL
+  BEGIN
+   IF NOT EXISTS(SELECT 1 FROM booking.ProcessedEvent WHERE Id=@e)
+   BEGIN
+    IF @kind='confirmation' AND NOT EXISTS(SELECT 1 FROM booking.Mailbox WHERE DeliveryKey=@e)
+     INSERT booking.Mailbox(DeliveryKey,ReservationId) VALUES(@e,@rid);
+    ELSE IF @kind='price'
+    BEGIN
+     DECLARE @room int=JSON_VALUE(@data,'$.roomId'),@day date=JSON_VALUE(@data,'$.night'),
+      @price int=JSON_VALUE(@data,'$.price'),@version bigint=JSON_VALUE(@data,'$.version');
+     EXEC booking.ProjectPrice @room,@day,@price,@version;
+    END
+    ELSE IF @kind='review'
+    BEGIN
+     DECLARE @r int=(SELECT RoomId FROM booking.Reservation WHERE Id=@rid),@stars int=JSON_VALUE(@data,'$.stars');
+     UPDATE booking.Rating WITH(UPDLOCK,HOLDLOCK) SET RatingSum=RatingSum+@stars,ReviewCount=ReviewCount+1 WHERE RoomId=@r;
+     IF @@ROWCOUNT=0 INSERT booking.Rating VALUES(@r,@stars,1);
+    END;
+    INSERT booking.ProcessedEvent(Id) VALUES(@e);
+   END;
+   UPDATE booking.Event SET State='Delivered',Attempts=Attempts+1 WHERE Id=@e;
+  END
+ END
+ ELSE BEGIN SET @code=400; SET @body=N'{"error":"Unknown worker operation."}'; END;
+ COMMIT;
+ END TRY
+ BEGIN CATCH
+ IF XACT_STATE()<>0 ROLLBACK;
+ THROW;
+ END CATCH;
+ SELECT @code AS StatusCode,ISNULL(@body,N'[]') AS Body;
+END;
+GO
