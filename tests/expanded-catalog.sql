@@ -1,6 +1,8 @@
 USE BookingLab;
 GO
 SET NOCOUNT ON;
+SET ANSI_NULLS ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON; SET ARITHABORT ON;
+SET CONCAT_NULL_YIELDS_NULL ON; SET QUOTED_IDENTIFIER ON; SET NUMERIC_ROUNDABORT OFF;
 DECLARE @start date=DATEADD(day,40,CONVERT(date,SYSUTCDATETIME())),@end date=DATEADD(day,42,CONVERT(date,SYSUTCDATETIME())),
  @city int=(SELECT Id FROM booking.City WHERE Name=N'Tokyo'),@body nvarchar(max),@code int,@error nvarchar(200),@request nvarchar(max);
 IF @city IS NULL THROW 51445,'Missing Tokyo catalog seed.',1;
