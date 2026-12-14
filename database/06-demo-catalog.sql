@@ -29,7 +29,7 @@ INSERT booking.City(Id,CountryCode,Name)
  WHERE NOT EXISTS (SELECT 1 FROM booking.City t WHERE t.Id=s.Id);
 
 DECLARE @host table
- (HostNumber int PRIMARY KEY, Subject nvarchar(255) NOT NULL, BankAccount bigint NOT NULL);
+ (HostNumber int PRIMARY KEY, Subject nvarchar(255) COLLATE Latin1_General_100_BIN2 NOT NULL, BankAccount bigint NOT NULL);
 INSERT @host(HostNumber,Subject,BankAccount) VALUES
  (1,N'42000000-0000-4000-8000-000000000001',299999999781),
  (2,N'42000000-0000-4000-8000-000000000002',299999999782),

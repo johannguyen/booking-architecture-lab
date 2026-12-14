@@ -60,7 +60,7 @@ export function Reservations({ rooms, ready, operator, payments, paymentReturn, 
         {r.refundState && <State title="Refund" value={r.refundState} />}
         {!r.refundState && r.payoutState && <State title="Host payout" value={r.payoutState} />}
         {!r.refundState && r.payoutState === 'Scheduled' && r.payoutEligibleAt &&
-          <time className="muted" dateTime={r.payoutEligibleAt}>{r.payoutEligibleAt.slice(0, 10)} UTC</time>}
+          <time className="muted" dateTime={r.payoutEligibleAt}>{r.payoutEligibleAt.slice(0, 16).replace('T', ' ')} UTC</time>}
       </div>}
       {canRefund && <RefundAction reservationId={r.id} onRefresh={onRefresh} onBackend={onBackend} />}
       {!!r.messages?.length && <details><summary>Messages ({r.messages.length})</summary><ul className="message-list">
