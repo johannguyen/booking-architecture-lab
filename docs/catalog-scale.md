@@ -8,7 +8,7 @@ Normal startup applies a recorded seed version only once per database. An existi
 
 Keep your current Booking SQL volume. Run these once from the Booking repo after pulling the update:
 ```sh
-docker compose --profile search-index up --build -d
+docker compose up --build -d
 sh scripts/seed-scale-catalog.sh 1000000
 ```
 If checkout already needs an additional private env file, pass it to the first command as usual. If your Booking project was started with a custom `-p`, use the same project name for these commands (e.g. set `COMPOSE_PROJECT_NAME`). Do not use `down -v`: it deletes SQL and search volumes.
@@ -28,9 +28,9 @@ Try **Tokyo → Hotels → 3 guests**. In the browser’s developer tools, open 
 
 Check publication progress locally:
 ```sh
-docker compose --profile search-index exec -T opensearch curl --fail --silent http://localhost:9200/booking-listings/_count
+docker compose exec -T opensearch curl --fail --silent http://localhost:9200/booking-listings/_count
 ```
-The cluster is private to Docker. The profile defaults to a 512 MB Java heap, not a 512 MB total memory limit. For deliberate larger runs you can set `BOOKING_OPENSEARCH_HEAP=1536m` before restarting the profile, if the machine can spare it. `BOOKING_LISTING_SEARCH=false` lets you compare the same SQL dataset without using the listing index for queries.
+The cluster is private to Docker. OpenSearch defaults to a 512 MB Java heap, not a 512 MB total memory limit. For deliberate larger runs you can set `BOOKING_OPENSEARCH_HEAP=1536m` before restarting the stack, if the machine can spare it. `BOOKING_LISTING_SEARCH=false` lets you compare the same SQL dataset without using the listing index for queries.
 
 The optional **Booking one-million listing benchmark** GitHub workflow starts a disposable environment, fills SQL, waits for all documents to be copied into OpenSearch, then uses both public API engines. It also reports direct SQL timings, which are a baseline rather than a like-for-like HTTP comparison.
 

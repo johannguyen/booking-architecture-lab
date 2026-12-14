@@ -7,14 +7,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      COMPOSE_PROFILES: search-index
       COMPOSE_FILE: compose.yaml:compose.bundled.yaml
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: docker compose config --quiet
+      - name: Verify ordinary Compose includes OpenSearch and can opt out
+        run: |
+          docker compose config --quiet
+          docker compose config --services | grep -Fx opensearch
+          if COMPOSE_PROFILES='' docker compose config --services | grep -Fx opensearch; then
+            echo "SQL-only mode unexpectedly includes OpenSearch" >&2
+            exit 1
+          fi
       - run: docker compose up --build -d
       - run: node --env-file=.env tests/full-stack.mjs
       - run: |
