@@ -81,9 +81,13 @@ pub async fn restrict(input: &str) -> Option<String> {
     if index.retry_after.lock().ok()?.is_some_and(|until|Instant::now()<until){ return None; }
     let mut payload:Value=serde_json::from_str(input).ok()?;
     let query=query(&payload)?;
-    let result=async {
-        index.client.post(index.endpoint.clone()).json(&query).send().await?
-            .error_for_status()?.json::<Value>().await
+    let result = async {
+        let response = index.client.post(index.endpoint.clone())
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(query.to_string())
+            .send().await?.error_for_status()?;
+        let body = response.bytes().await?;
+        Ok::<Value, crate::database::DbError>(serde_json::from_slice(&body)?)
     }.await;
     let found=match result{
         Ok(value)=>value,

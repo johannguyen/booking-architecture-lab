@@ -9,7 +9,7 @@ use tokio::{
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
 type DbClient = Client<Compat<TcpStream>>;
-type DbError = Box<dyn Error + Send + Sync>;
+pub(crate) type DbError = Box<dyn Error + Send + Sync>;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(2);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(8);
