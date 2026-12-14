@@ -1,5 +1,3 @@
-IF DB_ID('BookingLab') IS NULL CREATE DATABASE BookingLab;
-GO
 USE BookingLab;
 GO
 IF SCHEMA_ID('booking') IS NULL EXEC('CREATE SCHEMA booking');

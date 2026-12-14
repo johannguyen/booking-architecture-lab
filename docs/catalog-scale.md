@@ -33,3 +33,10 @@ docker compose --profile search-index exec -T opensearch curl --fail --silent ht
 The cluster is private to Docker. The profile defaults to a 512 MB Java heap, not a 512 MB total memory limit. For deliberate larger runs you can set `BOOKING_OPENSEARCH_HEAP=1536m` before restarting the profile, if the machine can spare it. `BOOKING_LISTING_SEARCH=false` lets you compare the same SQL dataset without using the listing index for queries.
 
 The optional **Booking one-million listing benchmark** GitHub workflow starts a disposable environment, fills SQL, waits for all documents to be copied into OpenSearch, then uses both public API engines. It also reports direct SQL timings, which are a baseline rather than a like-for-like HTTP comparison.
+
+
+## Database upgrades
+
+`docker compose up --build -d` runs the `sql-init` migrator before the APIs or workers start. It uses the existing Booking SQL database. The `dbo.BookingSchemaMigration` journal records each applied version and checksum; applied migrations are skipped. The versioned demo seeds keep their own markers. The one-million loader is still opt-in and does not run at startup.
+
+For a new schema change, add an ordered file such as `database/09-add-listing-field.sql`. Do not edit an applied migration. Use plain T-SQL and standalone `GO` separators with no SQLCMD directives, and let the runner own the transaction. To evolve catalog data, add a new versioned insert or backfill rather than editing seed files. Back up the SQL volume before upgrading a database you need to keep.

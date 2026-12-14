@@ -19,6 +19,15 @@ jobs:
       - run: node --env-file=.env tests/full-stack.mjs
       - run: |
           docker compose exec -T sql sh -c 'exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b -d BookingLab' < tests/search-contract.sql
+      - name: Verify migrations do not replay on the same SQL volume
+        run: |
+          snapshot() {
+            docker compose exec -T sql sh -c 'exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b -d BookingLab' < tests/schema-migrations.sql
+          }
+          snapshot > /tmp/booking-schema-before.txt
+          docker compose run --rm --no-deps sql-init
+          snapshot > /tmp/booking-schema-after.txt
+          diff -u /tmp/booking-schema-before.txt /tmp/booking-schema-after.txt
       - name: Verify the expanded persistent catalog and filters
         run: |
           docker compose exec -T sql sh -c 'exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b -d BookingLab' < tests/expanded-catalog.sql
