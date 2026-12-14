@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json.Serialization;
+using BookingLab.Payments;
 
 namespace BookingLab.Auth;
 
@@ -21,7 +22,7 @@ internal sealed class BankMachineTokens(IHttpClientFactory clients, IConfigurati
         var (slot, idKey, secretKey, endpointKey, expected) = role switch
         {
             Provision => (provisioning, "BankAuth:ProvisionClientId", "BankAuth:ProvisionClientSecret", "BankAuth:TokenEndpoint", "booking-provisioner"),
-            Checkout => (checkout, "HostedBank:ClientId", "HostedBank:ClientSecret", "HostedBank:TokenEndpoint", "booking-checkout"),
+            Checkout => (checkout, "", "", "", ""),
             Payment => (payments, "BankAuth:ClientId", "BankAuth:ClientSecret", "BankAuth:TokenEndpoint", "booking-worker"),
             _ => throw new InvalidOperationException("Unknown bank service identity."),
         };
@@ -31,15 +32,16 @@ internal sealed class BankMachineTokens(IHttpClientFactory clients, IConfigurati
             if (slot.Current is { } current && slot.RefreshAt > time.GetUtcNow() && current != rejected)
                 return new(current, true);
             slot.Current = null;
-            var clientId = config[idKey];
-            var secret = config[secretKey];
-            var endpoint = config[endpointKey];
+            var hosted = role == Checkout;
+            var clientId = hosted ? HostedBankConnection.ClientId(config) : config[idKey];
+            var secret = hosted ? HostedBankConnection.Secret(config) : config[secretKey];
+            var endpoint = hosted ? HostedBankConnection.TokenUrl(config) : config[endpointKey];
             if (string.IsNullOrEmpty(clientId) || string.IsNullOrEmpty(secret) || string.IsNullOrEmpty(endpoint))
                 throw new HttpRequestException("Bank service identity is not configured.");
-            if (clientId != expected)
+            if (!hosted && clientId != expected)
                 throw new HttpRequestException("Unexpected bank service identity.");
 
-            var address = BookingIdentity.RequireEndpoint(endpoint,
+            var address = hosted ? HostedBankConnection.Token(config) : BookingIdentity.RequireEndpoint(endpoint,
                 config.GetValue<bool>("Auth:AllowHttpMetadata"), endpointKey);
             using var client = clients.CreateClient(Identity);
             using var form = new FormUrlEncodedContent(new Dictionary<string, string>

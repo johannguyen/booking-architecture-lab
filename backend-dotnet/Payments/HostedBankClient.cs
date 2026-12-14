@@ -1,10 +1,14 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace BookingLab.Payments;
 
-internal sealed class HostedBankClient(HttpClient client)
+internal sealed class HostedBankClient(HttpClient client, string? returnUrl = null)
 {
+    private sealed record CreateIntent(long Amount, string Currency, string BookingReference,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReturnUrl);
+
     private sealed record Intent(Guid Id, long Amount, string? Currency, string? Status, Guid BookingReference);
 
     private sealed record Disposition(Guid Id, string? Kind, long Amount, string? Currency, string? Status, Guid? TransferId);
@@ -72,12 +76,8 @@ internal sealed class HostedBankClient(HttpClient client)
             {
                 using var submit = new HttpRequestMessage(HttpMethod.Post, "api/payment-intents")
                 {
-                    Content = JsonContent.Create(new
-                    {
-                        amount = claim.Amount,
-                        currency = "EUR",
-                        bookingReference = bookingId.ToString("D"),
-                    }, options: BankClient.Json),
+                    Content = JsonContent.Create(new CreateIntent(claim.Amount, "EUR", bookingId.ToString("D"), returnUrl),
+                        options: BankClient.Json),
                 };
                 // The booking job ID is stable across worker leases and all ambiguous results.
                 submit.Headers.Add("Idempotency-Key", claim.Id.ToString("D"));

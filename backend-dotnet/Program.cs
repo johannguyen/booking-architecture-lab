@@ -28,12 +28,10 @@ if (role == "worker")
     {
         builder.Services.AddHttpClient(identity, client =>
         {
-            var hosted = identity == BankMachineTokens.Checkout;
-            var url = hosted ? builder.Configuration["HostedBank:Url"] : builder.Configuration["BankUrl"] ?? "http://bank:8080";
-            if (string.IsNullOrWhiteSpace(url))
-                throw new InvalidOperationException("HostedBank__Url must be configured for hosted checkout.");
-            client.BaseAddress = BookingIdentity.RequireEndpoint(url.TrimEnd('/') + "/",
-                builder.Configuration.GetValue<bool>("Auth:AllowHttpMetadata"), hosted ? "HostedBank:Url" : "BankUrl");
+            client.BaseAddress = identity == BankMachineTokens.Checkout
+                ? HostedBankConnection.Api(builder.Configuration)
+                : BookingIdentity.RequireEndpoint((builder.Configuration["BankUrl"] ?? "http://bank:8080").TrimEnd('/') + "/",
+                    builder.Configuration.GetValue<bool>("Auth:AllowHttpMetadata"), "BankUrl");
             client.Timeout = TimeSpan.FromSeconds(10);
         }).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
             .AddHttpMessageHandler(provider => new BankBearerHandler(provider.GetRequiredService<BankMachineTokens>(), identity));

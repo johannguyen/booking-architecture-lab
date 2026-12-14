@@ -1,12 +1,12 @@
 export type PaymentSettings =
   | { paymentMode: 'bundled' }
-  | { paymentMode: 'hosted'; bankApprovalOrigin: string };
+  | { paymentMode: 'hosted'; bankApprovalOrigin: string; paymentsConfigured: boolean };
 
 export const bundledPayments: PaymentSettings = { paymentMode: 'bundled' };
 const localBank = 'http://localhost:8081';
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 
-export function paymentSettings(mode: unknown, configuredOrigin: unknown): PaymentSettings {
+export function paymentSettings(mode: unknown, configuredOrigin: unknown, configured?: unknown): PaymentSettings {
   if (mode === undefined || mode === 'bundled') return bundledPayments;
   if (mode !== 'hosted') throw new Error('The payment mode configuration is invalid.');
   const raw = configuredOrigin === undefined ? localBank : configuredOrigin;
@@ -16,13 +16,15 @@ export function paymentSettings(mode: unknown, configuredOrigin: unknown): Payme
   if (!(url.protocol === 'https:' || localHttp) || url.username || url.password || url.search || url.hash || url.pathname !== '/') {
     throw new Error('Configure an HTTPS bank approval origin, or a local HTTP origin for development.');
   }
-  return { paymentMode: 'hosted', bankApprovalOrigin: url.origin };
+  if (configured !== undefined && typeof configured !== 'boolean') throw new Error('The payment availability configuration is invalid.');
+  // Older config files did not have this flag; the backend always enforces the real gate.
+  return { paymentMode: 'hosted', bankApprovalOrigin: url.origin, paymentsConfigured: configured ?? true };
 }
 
 export function approvalUrl(settings: PaymentSettings, reservation: {
   paymentMode?: string; bankIntentId?: string | null; paymentState: string; status: string;
 }): string | null {
-  if (settings.paymentMode !== 'hosted' || reservation.paymentMode?.toLowerCase() === 'bundled'
+  if (settings.paymentMode !== 'hosted' || !settings.paymentsConfigured || reservation.paymentMode?.toLowerCase() === 'bundled'
     || !/^(?:awaitingapproval|pending)$/i.test(reservation.paymentState)
     || /cancel|expire|refund|fail|declin|reject|confirm/i.test(reservation.status)
     || typeof reservation.bankIntentId !== 'string' || !uuid.test(reservation.bankIntentId)

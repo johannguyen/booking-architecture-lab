@@ -19,7 +19,7 @@ const port = 18926;
 const host = 'http://127.0.0.1:' + port;
 const args = [process.argv[2] ?? 'bin/Release/net10.0/BookingLab.dll'];
 const app = spawn(process.env.DOTNET ?? 'dotnet', args, {env: {
-  ...process.env, BOOKING_ROLE: 'api', BOOKING_PAYMENT_MODE: 'hosted', Auth__AllowHttpMetadata: 'true', Auth__MetadataAddress: metadata,
+  ...process.env, BOOKING_ROLE: 'api', BOOKING_PAYMENT_MODE: 'hosted', BANK_MERCHANT_CONFIGURED: '', Auth__AllowHttpMetadata: 'true', Auth__MetadataAddress: metadata,
   Auth__Issuer: issuer, ASPNETCORE_URLS: host, ConnectionStrings__Booking: '',
 }});
 let logs = '';
@@ -49,6 +49,9 @@ try {
   assert.equal(health.status, 503, 'health does not require token (no database configured)');
   assert.equal(health.headers.get('x-booking-backend'), 'dotnet');
   assert.equal((await req('catalog')).status, 401);
+  const unconfigured = await req('reservations', jwt(), {});
+  assert.equal(unconfigured.status, 503);
+  assert.equal((await unconfigured.json()).code, 'PAYMENTS_NOT_CONFIGURED');
   assert.equal((await req('catalog', jwt())).status, 503, 'validated through internal discovery and public JWKS rewrite');
   for (const token of [
     jwt({iss: 'http://attacker.invalid/realms/booking-lab'}),

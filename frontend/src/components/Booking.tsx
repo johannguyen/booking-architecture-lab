@@ -5,12 +5,12 @@ import { type Filters, type SearchSort, hasCenter, searchBody } from '../lib/sea
 import { SearchTypeahead } from './SearchTypeahead';
 import { type Destination } from '../lib/destinations';
 
-type Props = { catalog: Catalog; ready: boolean; hosted: boolean; onBook: () => void; onBackend: (value: string | null) => void };
+type Props = { catalog: Catalog; ready: boolean; hosted: boolean; paymentsConfigured: boolean; onBook: () => void; onBackend: (value: string | null) => void };
 type Selection = { quote: Quote; room: Room; key: string };
 type Result = { query: ReturnType<typeof searchBody>; rooms: Room[]; nextOffset: number | null };
 type SearchPage = { rooms: Room[]; nextOffset?: number | null };
 
-export function Booking({ catalog, ready, hosted, onBook, onBackend }: Props) {
+export function Booking({ catalog, ready, hosted, paymentsConfigured, onBook, onBackend }: Props) {
   const [filters, setFilters] = useState<Filters>(() => ({
     country: '', city: '', q: '', checkIn: localDate(1), checkOut: localDate(3), guests: '2',
     minPrice: '', maxPrice: '', minRating: '', sort: 'price', nearby: false, radiusKm: '25',
@@ -91,7 +91,7 @@ export function Booking({ catalog, ready, hosted, onBook, onBackend }: Props) {
   }
 
   async function reserve() {
-    if (reserveBusy.current || !selection || !ready || Date.parse(selection.quote.expiresAt) <= Date.now()) return;
+    if (reserveBusy.current || !selection || !ready || !paymentsConfigured || Date.parse(selection.quote.expiresAt) <= Date.now()) return;
     reserveBusy.current = true; setReserving(true); setProblem(''); setNotice('');
     try {
       const { data, backend } = await request<{ id: string; status: string }>('/api/reservations', { body: { quoteId: selection.quote.id }, key: selection.key });
@@ -121,6 +121,7 @@ export function Booking({ catalog, ready, hosted, onBook, onBackend }: Props) {
 
   return <section className="panel booking-panel" aria-labelledby="book-title">
     <div className="panel-head"><div><p className="eyebrow">02 / inventory</p><h2 id="book-title">Find a room</h2></div></div>
+    {!paymentsConfigured && <p className="muted" role="status">Payments not configured. You can search rooms and get quotes, but this app’s operator must connect a Bank merchant account before you can reserve.</p>}
     <form className="stack" onSubmit={e => { e.preventDefault(); void search(false); }}>
       <fieldset className="booking-fields search-fields" disabled={reserving}>
         <SearchTypeahead value={filters.q} onChange={q => revise({q})} onSelect={chooseDestination} />
@@ -174,8 +175,8 @@ export function Booking({ catalog, ready, hosted, onBook, onBackend }: Props) {
       <div><p className="eyebrow">Current quote</p><h3>{selection.room.name}</h3><p>{expired ? 'Quote expired. Request a new quote.' :
         Number.isFinite(Date.parse(selection.quote.expiresAt)) ? `Valid until ${new Date(selection.quote.expiresAt).toLocaleTimeString()}` : 'Server checks availability and expiry on reserve.'}</p></div>
       <strong>{money(selection.quote.amount, selection.quote.currency)}</strong>
-      <button className="primary" type="button" disabled={!ready || expired || reserving} onClick={() => void reserve()}>
-        {reserving ? 'Submitting…' : ready ? 'Reserve room' : hosted ? 'Wait for your profile' : 'Wait for your account'}</button>
+      <button className="primary" type="button" disabled={!ready || expired || reserving || !paymentsConfigured} onClick={() => void reserve()}>
+        {reserving ? 'Submitting…' : !paymentsConfigured ? 'Payments not configured' : ready ? 'Reserve room' : hosted ? 'Wait for your profile' : 'Wait for your account'}</button>
     </div>}
   </section>;
 }

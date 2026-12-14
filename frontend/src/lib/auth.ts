@@ -1,5 +1,5 @@
 import Keycloak, { type KeycloakConfig } from 'keycloak-js';
-import { bundledPayments, paymentSettings, type PaymentSettings } from './payments';
+import { paymentSettings, type PaymentSettings } from './payments';
 
 export type Identity = { username: string; operator: boolean };
 let keycloak: Keycloak | undefined;
@@ -14,8 +14,8 @@ async function config(): Promise<{ oidc: KeycloakConfig; payments: PaymentSettin
   const local: KeycloakConfig = { url: 'http://localhost:8190', realm: 'architecture-labs', clientId: 'booking-web' };
   const response = await fetch('/auth-config.json', { cache: 'no-store', signal: AbortSignal.timeout(3000) })
     .catch(() => undefined);
-  if (!response?.ok || !response.headers.get('content-type')?.includes('application/json')) return { oidc: local, payments: bundledPayments };
-  const data = await response.json() as { url?: unknown; realm?: unknown; clientId?: unknown; paymentMode?: unknown; bankApprovalOrigin?: unknown } | null;
+  if (!response?.ok || !response.headers.get('content-type')?.includes('application/json')) return { oidc: local, payments: paymentSettings('hosted', undefined, false) };
+  const data = await response.json() as { url?: unknown; realm?: unknown; clientId?: unknown; paymentMode?: unknown; bankApprovalOrigin?: unknown; paymentsConfigured?: unknown } | null;
   if (!data || typeof data.url !== 'string' || typeof data.realm !== 'string' || typeof data.clientId !== 'string') {
     throw new Error('The sign-in configuration is invalid.');
   }
@@ -23,7 +23,7 @@ async function config(): Promise<{ oidc: KeycloakConfig; payments: PaymentSettin
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error('The sign-in URL is invalid.');
   return {
     oidc: { url: url.href.replace(/\/$/, ''), realm: data.realm, clientId: data.clientId },
-    payments: paymentSettings(data.paymentMode, data.bankApprovalOrigin),
+    payments: paymentSettings(data.paymentMode, data.bankApprovalOrigin, data.paymentsConfigured),
   };
 }
 

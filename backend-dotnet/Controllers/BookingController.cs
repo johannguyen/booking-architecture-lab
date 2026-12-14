@@ -12,7 +12,7 @@ namespace BookingLab.Controllers;
 [ApiController]
 [Route("api")]
 [RequestSizeLimit(32768)]
-public sealed class BookingController(ProcedureGateway db, BookingCache cache, PaymentProfile paymentProfile, ILogger<BookingController> logger) : ControllerBase
+public sealed class BookingController(ProcedureGateway db, BookingCache cache, PaymentProfile paymentProfile, IConfiguration config, ILogger<BookingController> logger) : ControllerBase
 {
     [AllowAnonymous]
     [HttpGet("health")]
@@ -82,6 +82,8 @@ public sealed class BookingController(ProcedureGateway db, BookingCache cache, P
     {
         if (body.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Object))
             return BadRequest(new { error = "Expected a JSON object." });
+        if (action == "reserve" && paymentProfile.Mode == "hosted" && !HostedBankConnection.IsConfigured(config))
+            return StatusCode(503, new { error = "Payments not configured. This app's operator must connect a Bank merchant account.", code = "PAYMENTS_NOT_CONFIGURED" });
         var subject = BookingIdentity.Subject(User);
         if (!TryHeader("Idempotency-Key", out var requestId))
             return BadRequest(new { error = "Supply at most one valid value for each request header." });

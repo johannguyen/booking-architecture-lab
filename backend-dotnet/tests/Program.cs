@@ -145,6 +145,38 @@ Expect(await Checkout(knownRefund, r => Disposition(r, "refund", "Settled", subm
 Expect(await Checkout(knownRefund, r => Disposition(r, "refund", "Settled", submit: false, includeMovement: false)) ==
     new BankOutcome("Unknown", bank, dispositionId), "settlement requires bank transfer ID");
 
+var fixedBankConfig = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+{
+    ["BANK_API_URL"] = "https://bank.example/",
+    ["BANK_TOKEN_ENDPOINT"] = "https://auth.bank.example/realms/banking-lab/protocol/openid-connect/token",
+    ["BANK_MERCHANT_CONFIGURED"] = "true",
+    ["BOOKING_BANK_RETURN_URL"] = "https://booking.example/payment-return",
+}).Build();
+Expect(HostedBankConnection.IsConfigured(fixedBankConfig), "a configured Book app need not probe whether the bank is online");
+var bookingReturn = HostedBankConnection.ReturnUrl(fixedBankConfig);
+using (var callbackReplies = new QueueHandler([req =>
+{
+    using var body = JsonDocument.Parse(req.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+    Expect(body.RootElement.GetProperty("returnUrl").GetString() == bookingReturn, "fixed Booking callback is sent from configuration");
+    Expect(body.RootElement.EnumerateObject().Count() == 4, "only merchant intent fields including configured callback");
+    return Response(HttpStatusCode.Created, awaiting);
+}]))
+using (var fixedBank = new HttpClient(callbackReplies) { BaseAddress = HostedBankConnection.Api(fixedBankConfig) })
+    Expect(await new HostedBankClient(fixedBank, bookingReturn).Reconcile(checkout, CancellationToken.None) ==
+        new BankOutcome("AwaitingApproval", bank), "hosted callback does not change bank intent semantics");
+fixedBankConfig["BANK_MERCHANT_CONFIGURED"] = "";
+Expect(!HostedBankConnection.IsConfigured(fixedBankConfig), "unconfigured merchant does not hold inventory");
+fixedBankConfig["BANK_MERCHANT_CONFIGURED"] = "true";
+fixedBankConfig["BOOKING_BANK_RETURN_URL"] = "https://booking.example/payment-return?override=1";
+Expect(!HostedBankConnection.IsConfigured(fixedBankConfig), "bad fixed return URL cannot enable payments");
+fixedBankConfig["BOOKING_BANK_RETURN_URL"] = "";
+fixedBankConfig["BANK_API_URL"] = "http://host.docker.internal:8081";
+Expect(!HostedBankConnection.IsConfigured(fixedBankConfig), "unencrypted bank requires separate opt-in");
+fixedBankConfig["BANK_ALLOW_INSECURE_HTTP"] = "true";
+Expect(HostedBankConnection.IsConfigured(fixedBankConfig), "host gateway development address works when opted in");
+fixedBankConfig["BANK_API_URL"] = "http://bank.example:8081";
+Expect(!HostedBankConnection.IsConfigured(fixedBankConfig), "local opt-in never permits arbitrary HTTP Bank server");
+
 var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
 {
     ["BankAuth:TokenEndpoint"] = "https://identity.invalid/token",
@@ -152,9 +184,9 @@ var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Diction
     ["BankAuth:ClientSecret"] = "stub-pay",
     ["BankAuth:ProvisionClientId"] = "booking-provisioner",
     ["BankAuth:ProvisionClientSecret"] = "stub-provision",
-    ["HostedBank:TokenEndpoint"] = "https://bank-identity.invalid/token",
-    ["HostedBank:ClientId"] = "booking-checkout",
-    ["HostedBank:ClientSecret"] = "stub-checkout",
+    ["BANK_TOKEN_ENDPOINT"] = "https://bank-identity.invalid/token",
+    ["BANK_MERCHANT_CLIENT_ID"] = "booking-checkout",
+    ["BANK_MERCHANT_CLIENT_SECRET"] = "stub-checkout",
 }).Build();
 Func<HttpRequestMessage, HttpResponseMessage> Token(string identity, string secret, string access) => request =>
 {

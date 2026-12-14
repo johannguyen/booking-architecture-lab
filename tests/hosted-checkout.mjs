@@ -6,10 +6,10 @@ import {humanToken,machineToken,inspect} from './keycloak.mjs';
 // Real Keycloak and both independent lab stacks. All endpoints are fixed localhost simulators.
 const booking='http://localhost:8090', bookingRust='http://localhost:8092';
 const bank='http://localhost:8081', bankNet='http://localhost:8082', bankRust='http://localhost:8083';
-const bankIssuer='http://localhost:8190/realms/banking-lab';
+const bankIssuer=process.env.BOOKING_TEST_BANK_ISSUER ?? 'http://localhost:8191/realms/banking-lab';
 const bookingUser=await humanToken('guest-one',process.env.BOOKING_GUEST_ONE_PASSWORD);
 const payer=await humanToken('bank-demo',process.env.BANK_DEMO_PASSWORD,{issuer:bankIssuer,clientId:'bank-web',redirectUri:bank+'/'});
-const merchant=await machineToken('booking-checkout',process.env.BOOKING_CHECKOUT_SECRET,bankIssuer);
+const merchant=await machineToken('booking-checkout',process.env.BANK_MERCHANT_CLIENT_SECRET ?? process.env.BOOKING_CHECKOUT_SECRET,bankIssuer);
 assert.notEqual(inspect(bookingUser).iss,inspect(payer).iss);
 assert(!inspect(merchant).resource_access['bank-api'].roles.includes('transfers:create'));
 const send=async (base,path,token,body,key)=>{

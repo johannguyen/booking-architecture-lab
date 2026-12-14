@@ -3,7 +3,7 @@ namespace BookingLab.Payments;
 public sealed record PaymentProfile(string Mode)
 {
     internal static PaymentProfile Load(IConfiguration config) =>
-        (config["BOOKING_PAYMENT_MODE"]?.Trim().ToLowerInvariant() ?? "bundled") switch
+        (config["BOOKING_PAYMENT_MODE"]?.Trim().ToLowerInvariant() ?? "hosted") switch
         {
             "bundled" => new("bundled"),
             "hosted" => new("hosted"),

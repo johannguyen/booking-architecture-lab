@@ -4,7 +4,7 @@ using BookingLab.Data;
 
 namespace BookingLab.Payments;
 
-public sealed class PaymentWorker(ProcedureGateway db, IHttpClientFactory clients, ILogger<PaymentWorker> log)
+public sealed class PaymentWorker(ProcedureGateway db, IHttpClientFactory clients, IConfiguration config, ILogger<PaymentWorker> log)
     : BackgroundService
 {
     protected override Task ExecuteAsync(CancellationToken stoppingToken) => Task.WhenAll(
@@ -50,7 +50,7 @@ public sealed class PaymentWorker(ProcedureGateway db, IHttpClientFactory client
                     var checkout = claim.Operation is "checkout" or "hostrefund" or "hostpayout";
                     using var http = clients.CreateClient(checkout ? BankMachineTokens.Checkout : BankMachineTokens.Payment);
                     var outcome = checkout
-                        ? await new HostedBankClient(http).Reconcile(claim, ct)
+                        ? await new HostedBankClient(http, claim.Operation == "checkout" ? HostedBankConnection.ReturnUrl(config) : null).Reconcile(claim, ct)
                         : await new BankClient(http).Reconcile(claim, ct);
                     var payload = JsonSerializer.Serialize(new
                     {
