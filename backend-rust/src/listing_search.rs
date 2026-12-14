@@ -6,7 +6,7 @@ use std::{
 use serde_json::{Value, json};
 
 const LIMIT: i64 = 1024;
-const BUDGET: Duration = Duration::from_millis(350);
+const BUDGET: Duration = Duration::from_millis(500);
 
 struct Search {
     client: reqwest::Client,
@@ -27,12 +27,12 @@ static INDEX: LazyLock<Option<Search>> = LazyLock::new(|| {
     }
     let client = reqwest::Client::builder().timeout(BUDGET)
         .redirect(reqwest::redirect::Policy::none()).build().ok()?;
-    Some(Search { client, endpoint: origin.join("booking-listings/_search").ok()?, retry_after: Mutex::new(None) })
+    Some(Search { client, endpoint: origin.join("booking-listings/_search?request_cache=true&filter_path=timed_out,_shards.failed,hits.hits._id").ok()?, retry_after: Mutex::new(None) })
 });
 
 pub fn enabled() -> bool { INDEX.is_some() }
 
-fn query(payload: &Value) -> Option<Value> {
+fn query(payload: &Value, wide: bool) -> Option<Value> {
     let offset = payload["offset"].as_i64().unwrap_or(0);
     let limit = payload["limit"].as_i64().unwrap_or(100);
     let guests = payload["guests"].as_i64()?;
@@ -73,14 +73,14 @@ fn query(payload: &Value) -> Option<Value> {
     }
     sort.push(json!({"basePrice":"asc"}));
     sort.push(json!({"id":"asc"}));
-    Some(json!({"size":LIMIT,"_source":false,"track_total_hits":false,"query":{"bool":boolean},"sort":sort}))
+    Some(json!({"size":if wide { LIMIT } else { LIMIT.min(192.max((offset+limit+1)*4)) },"_source":false,"track_total_hits":false,"query":{"bool":boolean},"sort":sort}))
 }
 
-pub async fn restrict(input: &str) -> Option<String> {
+pub async fn restrict(input: &str, wide: bool) -> Option<String> {
     let index=INDEX.as_ref()?;
     if index.retry_after.lock().ok()?.is_some_and(|until|Instant::now()<until){ return None; }
     let mut payload:Value=serde_json::from_str(input).ok()?;
-    let query=query(&payload)?;
+    let query=query(&payload, wide)?;
     let result = async {
         let response = index.client.post(index.endpoint.clone())
             .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -91,8 +91,11 @@ pub async fn restrict(input: &str) -> Option<String> {
     }.await;
     let found=match result{
         Ok(value)=>value,
-        Err(_)=>{
-            if let Ok(mut next)=index.retry_after.lock(){ *next=Some(Instant::now()+Duration::from_millis(2500)); }
+        Err(error)=>{
+            if !error.downcast_ref::<reqwest::Error>().is_some_and(reqwest::Error::is_timeout)
+                && let Ok(mut next)=index.retry_after.lock() {
+                *next=Some(Instant::now()+Duration::from_millis(2500));
+            }
             return None;
         }
     };
@@ -104,6 +107,16 @@ pub async fn restrict(input: &str) -> Option<String> {
     let ids=hits.iter().map(|row|row["_id"].as_str()?.parse::<i32>().ok().filter(|id|*id>0)).collect::<Option<Vec<_>>>()?;
     payload["_listingIds"]=json!(ids);
     Some(payload.to_string())
+}
+pub fn should_widen(request: &str, response: &str) -> bool {
+    let request: Value = serde_json::from_str(request).unwrap_or_default();
+    let response: Value = serde_json::from_str(response).unwrap_or_default();
+    let limit = request["limit"].as_i64().unwrap_or(100);
+    let offset = request["offset"].as_i64().unwrap_or(0);
+    let small = LIMIT.min(192.max((offset+limit+1)*4));
+    small < LIMIT
+        && request["_listingIds"].as_array().is_some_and(|ids| ids.len()==small as usize)
+        && response["rooms"].as_array().is_some_and(|rooms| rooms.len()<limit as usize)
 }
 pub fn needs_sql_fallback(request: &str,response: &str) -> bool {
     let request: Value=serde_json::from_str(request).unwrap_or_default();
@@ -118,11 +131,11 @@ mod tests {
     #[test]
     fn only_static_filters_preselect_listings_and_deep_pages_fall_back() {
         let q=query(&json!({"guests":3,"cityId":50,"country":" jp ","propertyType":"hotel","minPrice":10000,
-            "checkIn":"2027-01-02","checkOut":"2027-01-05","sort":"rating","limit":12})).unwrap();
+            "checkIn":"2027-01-02","checkOut":"2027-01-05","sort":"rating","limit":12}),false).unwrap();
         assert_eq!(q["query"]["bool"]["filter"][2]["term"]["country"], "JP");
         assert_eq!(q["query"]["bool"]["filter"][3]["term"]["propertyType"],"hotel");
-        assert_eq!(q["size"],LIMIT);
+        assert_eq!(q["size"],192);
         assert!(q.to_string().find("minPrice").is_none());
-        assert!(query(&json!({"guests":3,"offset":1020,"limit":12})).is_none());
+        assert!(query(&json!({"guests":3,"offset":1020,"limit":12}),false).is_none());
     }
 }

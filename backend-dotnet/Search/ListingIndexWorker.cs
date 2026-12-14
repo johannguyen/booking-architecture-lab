@@ -14,7 +14,7 @@ internal sealed class ListingIndexWorker(
     IConfiguration config, OpenSearchSuggestions search, ILogger<ListingIndexWorker> log) : BackgroundService
 {
     internal const string Alias = "booking-listings";
-    private const string Prefix = Alias + "-v1-";
+    private const string Prefix = Alias + "-v2-";
     private const string Control = Alias + "-control-v1";
     private const int PageSize = 1000;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
@@ -71,7 +71,7 @@ internal sealed class ListingIndexWorker(
         await EnsureControl(http, token);
         var previous = await ReadCheckpoint(http, token);
         var state = previous;
-        if (state is null || state.SourceId != watermark.SourceId || state.Since < watermark.Minimum ||
+        if (state is null || state.SourceId != watermark.SourceId || !state.Index.StartsWith(Prefix, StringComparison.Ordinal) || state.Since < watermark.Minimum ||
             state.Since > watermark.Version || !await Exists(http, state.Index, token))
         {
             var index = Prefix + Guid.NewGuid().ToString("N");
@@ -234,7 +234,8 @@ internal sealed class ListingIndexWorker(
         using var response = await http.PutAsJsonAsync(Url(index), new
         {
             settings = new { number_of_shards = Math.Clamp(config.GetValue<int?>("BOOKING_LISTING_SHARDS") ?? 2, 1, 16),
-                number_of_replicas = 0, refresh_interval = "-1" },
+                number_of_replicas = 0, refresh_interval = "-1",
+                sort = new { field = new[] { "basePrice", "id" }, order = new[] { "asc", "asc" } } },
             mappings = new
             {
                 @dynamic = "strict",
@@ -268,7 +269,7 @@ internal sealed class ListingIndexWorker(
         using var json = await Parse(response, token);
         var state = json.RootElement.GetProperty("_source").Deserialize<Checkpoint>(Json)
             ?? throw new InvalidOperationException("Listing checkpoint is empty.");
-        if (!Managed(state.Index) || !state.Index.StartsWith(Prefix, StringComparison.Ordinal) || state.Cursor < 0 || state.Since < 0 ||
+        if (!Managed(state.Index) || state.Cursor < 0 || state.Since < 0 ||
             state.Phase is not ("snapshot" or "catchup" or "active") ||
             (state.Phase == "catchup" && state.Through is null))
             throw new InvalidOperationException("Refusing to use invalid listing index checkpoint.");

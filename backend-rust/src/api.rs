@@ -278,10 +278,14 @@ async fn run_authorized(
 async fn execute(api: &Api, action: &str, payload: String) -> Response {
     if action=="search" && crate::listing_search::enabled() {
         let candidate=api.cache.read("search-index",&payload,||async {
-            let Some(restricted)=crate::listing_search::restrict(&payload).await else {
+            let Some(restricted)=crate::listing_search::restrict(&payload,false).await else {
                 return Ok(Reply{status:503,body:"{}".into()});
             };
-            let reply=api.db.call("search",&restricted).await?;
+            let mut reply=api.db.call("search",&restricted).await?;
+            if reply.status==200 && crate::listing_search::should_widen(&restricted,&reply.body)
+                && let Some(expanded)=crate::listing_search::restrict(&payload,true).await {
+                reply=api.db.call("search",&expanded).await?;
+            }
             if reply.status==200 && crate::listing_search::needs_sql_fallback(&payload,&reply.body) {
                 return Ok(Reply{status:503,body:"{}".into()});
             }

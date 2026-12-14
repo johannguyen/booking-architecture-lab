@@ -7,7 +7,7 @@ namespace BookingLab.Search;
 public sealed class ListingSearch(IConfiguration configuration, IHttpClientFactory clients)
 {
     internal const int CandidateLimit = 1024;
-    private static readonly TimeSpan IndexBudget = TimeSpan.FromMilliseconds(350);
+    private static readonly TimeSpan IndexBudget = TimeSpan.FromMilliseconds(500);
     private long retryAfter;
     private readonly Uri? endpoint = ParseEndpoint(configuration);
     public bool Enabled => endpoint is not null;
@@ -28,7 +28,7 @@ public sealed class ListingSearch(IConfiguration configuration, IHttpClientFacto
     private static string? Text(JsonObject input, string name) =>
         input[name] is JsonValue node && node.TryGetValue<string>(out var value) ? value : null;
 
-    internal static JsonObject? Query(JsonObject input)
+    internal static JsonObject? Query(JsonObject input, bool wide = false)
     {
         var offset = Number(input, "offset") ?? 0;
         var limit = Number(input, "limit") ?? 100;
@@ -77,22 +77,22 @@ public sealed class ListingSearch(IConfiguration configuration, IHttpClientFacto
         sort.Add(new JsonObject { ["basePrice"] = "asc" });
         sort.Add(new JsonObject { ["id"] = "asc" });
         return new JsonObject {
-            ["size"] = CandidateLimit, ["_source"] = false, ["track_total_hits"] = false, ["sort"] = sort,
+            ["size"] = wide ? CandidateLimit : Math.Min(CandidateLimit, Math.Max(192, (offset + limit + 1) * 4)), ["_source"] = false, ["track_total_hits"] = false, ["sort"] = sort,
             ["query"] = new JsonObject { ["bool"] = search }
         };
     }
 
-    public async Task<string?> Restrict(string input, CancellationToken token)
+    public async Task<string?> Restrict(string input, CancellationToken token, bool wide = false)
     {
         if (endpoint is null || Environment.TickCount64 < Interlocked.Read(ref retryAfter)) return null;
         var payload = JsonNode.Parse(input)?.AsObject();
-        if (payload is null || Query(payload) is not { } query) return null;
+        if (payload is null || Query(payload, wide) is not { } query) return null;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
         budget.CancelAfter(IndexBudget);
         try
         {
             var client = clients.CreateClient("booking-opensearch");
-            using var response = await client.PostAsJsonAsync(new Uri(endpoint,"booking-listings/_search"),query,budget.Token);
+            using var response = await client.PostAsJsonAsync(new Uri(endpoint,"booking-listings/_search?request_cache=true&filter_path=timed_out,_shards.failed,hits.hits._id"),query,budget.Token);
             response.EnsureSuccessStatusCode();
             using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(budget.Token),cancellationToken:budget.Token);
             var results = document.RootElement;
@@ -113,9 +113,24 @@ public sealed class ListingSearch(IConfiguration configuration, IHttpClientFacto
         catch (Exception ex) when (!token.IsCancellationRequested &&
             ex is HttpRequestException or OperationCanceledException or JsonException or KeyNotFoundException or InvalidOperationException)
         {
-            Interlocked.Exchange(ref retryAfter,Environment.TickCount64+2500);
+            if (ex is not OperationCanceledException)
+                Interlocked.Exchange(ref retryAfter, Environment.TickCount64 + 2500);
             return null;
         }
+    }
+
+    internal static bool ShouldWiden(string requested, string response)
+    {
+        using var input = JsonDocument.Parse(requested);
+        using var output = JsonDocument.Parse(response);
+        var root = input.RootElement;
+        var offset = root.TryGetProperty("offset", out var skip) && skip.ValueKind == JsonValueKind.Number &&
+            skip.TryGetInt32(out var o) ? o : 0;
+        var limit = root.TryGetProperty("limit", out var page) && page.ValueKind == JsonValueKind.Number &&
+            page.TryGetInt32(out var l) ? l : 100;
+        var small = Math.Min(CandidateLimit, Math.Max(192, (offset + limit + 1) * 4));
+        return small < CandidateLimit && root.GetProperty("_listingIds").GetArrayLength() == small
+            && output.RootElement.GetProperty("rooms").GetArrayLength() < limit;
     }
 
     public static bool NeedsSqlFallback(string original, string result)

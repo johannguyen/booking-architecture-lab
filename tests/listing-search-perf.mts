@@ -30,7 +30,7 @@ async function search({backend, query}: Job): Promise<Result> {
     const response = await fetch(backend.origin+'/api/search', {
       method: 'POST', headers, signal: AbortSignal.timeout(20000),
       body: JSON.stringify({ ...filters, checkIn: date(120+query), checkOut: date(123+query),
-        guests: 2, limit: 12 }),
+        guests: 2+(Math.floor(query/3)%4), limit: 12 }),
     });
     cache = response.headers.get('x-booking-cache');
     source = response.headers.get('x-booking-search');

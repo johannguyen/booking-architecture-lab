@@ -123,6 +123,9 @@ public sealed class BookingController(ProcedureGateway db, BookingCache cache, B
                     if (await listingSearch.Restrict(payload, ct) is not { } restricted)
                         return new ProcedureResult(503, "{}");
                     var result = await db.Api("search", restricted, ct);
+                    if (result.Status == 200 && BookingLab.Search.ListingSearch.ShouldWiden(restricted, result.Body) &&
+                        await listingSearch.Restrict(payload, ct, wide: true) is { } expanded)
+                        result = await db.Api("search", expanded, ct);
                     return result.Status == 200 && BookingLab.Search.ListingSearch.NeedsSqlFallback(payload,result.Body)
                         ? new ProcedureResult(503, "{}") : result;
                 }, cancellation);
