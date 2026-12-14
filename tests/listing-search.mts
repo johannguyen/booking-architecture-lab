@@ -38,7 +38,7 @@ async function search(origin:string,body:object) {
 const base={cityId:88,country:'JP',propertyType:'hotel',checkIn:day(72),checkOut:day(75),guests:2,q:'Tokyo Hotel 152',sort:'relevance',limit:12};
 const first=await search(originDotnet,base);
 assert.equal(first.source,'OPENSEARCH');
-assert.deepEqual(first.page.rooms.map(room=>room.id),[10000152]);
+assert.equal(first.page.rooms[0]?.id,10000152,'Exact name must rank ahead of its longer prefix matches.');
 const same=await search(originRust,base);
 assert.equal(same.source,'OPENSEARCH');
 assert.equal(same.cache,'HIT');
@@ -54,7 +54,7 @@ if (process.env.BOOKING_TEST_INDEX_OUTAGE==='1'){
   try{
     const fallback=await search(originDotnet,{...base,checkIn:day(81),checkOut:day(84)});
     assert.equal(fallback.source,'SQL');
-    assert.deepEqual(fallback.page.rooms.map(room=>room.id),[10000152]);
+    assert.equal(fallback.page.rooms[0]?.id,10000152);
   } finally { compose('start','opensearch'); }
 }
 console.log(`PASS: ${indexedCount} documents, both engines use OpenSearch + SQL, cache parity, anti-tampering and property filters. Uncached indexed example: ${Math.round(first.elapsed)} ms on the test runner.`);

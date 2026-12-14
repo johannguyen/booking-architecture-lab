@@ -184,3 +184,10 @@ IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('booking.Room'
  CREATE INDEX IX_Room_CatalogType ON booking.Room(CityId,PropertyType,Capacity,Id)
  INCLUDE(Name,Price,Currency,HostSubject) WHERE IsFixture=0;
 GO
+
+-- The initial browser catalog reads only named demo listings, not the scale data.
+IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('booking.Room') AND name='IX_Room_BrowseCatalog')
+ CREATE INDEX IX_Room_BrowseCatalog ON booking.Room(Name,Id)
+ INCLUDE(CityId,Price,Currency,Capacity,HostSubject,PropertyType)
+ WHERE IsFixture=0 AND IsScaleSample=0;
+GO
