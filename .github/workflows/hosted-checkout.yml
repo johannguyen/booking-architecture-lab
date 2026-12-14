@@ -27,7 +27,7 @@ jobs:
             http://localhost:8190/realms/architecture-labs/.well-known/openid-configuration \
             http://localhost:8091/api/health \
             http://localhost:8092/api/health; do
-            curl --fail --silent --show-error --retry 40 --retry-connrefused --retry-delay 2 --max-time 5 "$target" >/dev/null
+            curl --fail --silent --show-error --retry 40 --retry-all-errors --retry-connrefused --retry-delay 2 --max-time 5 "$target" >/dev/null
           done
           node --env-file=.env tests/unconfigured-bank.mts
       - name: Start independently deployed sandbox Bank
@@ -42,7 +42,7 @@ jobs:
           for target in \
             http://localhost:8191/realms/banking-lab/.well-known/openid-configuration \
             http://localhost:8081/health/ready; do
-            curl --fail --silent --show-error --retry 40 --retry-connrefused --retry-delay 2 --max-time 5 "$target" >/dev/null
+            curl --fail --silent --show-error --retry 40 --retry-all-errors --retry-connrefused --retry-delay 2 --max-time 5 "$target" >/dev/null
           done
       - name: Register and export the merchant credentials Bank issues
         working-directory: bank-lab
