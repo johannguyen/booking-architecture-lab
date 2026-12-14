@@ -11,6 +11,7 @@ BEGIN
   @room int=TRY_CONVERT(int,JSON_VALUE(@payload,'$.roomId')),@city int=TRY_CONVERT(int,JSON_VALUE(@payload,'$.cityId')),
   @start date=TRY_CONVERT(date,JSON_VALUE(@payload,'$.checkIn'),23),@end date=TRY_CONVERT(date,JSON_VALUE(@payload,'$.checkOut'),23),
   @guests int=TRY_CONVERT(int,JSON_VALUE(@payload,'$.guests')),@amount int,@curr char(3),@expiry datetime2,
+  @payoutEligibleAt datetime2(0),
   @paymentMode varchar(8)=IIF(JSON_VALUE(@payload,'$.paymentMode')='hosted','hosted','bundled'),@originalMode varchar(8),
   @reservation uniqueidentifier=TRY_CONVERT(uniqueidentifier,JSON_VALUE(@payload,'$.reservationId'));
  SELECT @customer=Id,@acct=BankAccount FROM booking.Customer WHERE OidcSubject=@subject;
@@ -27,7 +28,7 @@ BEGIN
  SET @body=(SELECT
   JSON_QUERY((SELECT Code AS code,Name AS name FROM booking.Country ORDER BY Name FOR JSON PATH)) AS countries,
   JSON_QUERY((SELECT Id AS id,CountryCode AS countryCode,Name AS name FROM booking.City ORDER BY Name FOR JSON PATH)) AS cities,
-  JSON_QUERY((SELECT Id AS id,CityId AS cityId,Name AS name,Price AS price,Currency AS currency,Capacity AS capacity
+  JSON_QUERY((SELECT Id AS id,CityId AS cityId,Name AS name,Price AS price,Currency AS currency,Capacity AS capacity,booking.DemoHostUsername(HostSubject) AS hostUsername
    FROM booking.Room WHERE IsFixture=0 ORDER BY Name FOR JSON PATH)) AS rooms
   FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
  ELSE IF @action='accounts'
@@ -59,7 +60,7 @@ BEGIN
  END
  ELSE IF @action='search'
  SET @body=(SELECT JSON_QUERY((SELECT TOP(100) r.Id AS id,r.CityId AS cityId,r.Name AS name,r.Price AS price,
-   r.Currency AS currency,r.Capacity AS capacity, rate.Amount AS amount, ISNULL(g.ReviewCount,0) AS reviewCount,
+   r.Currency AS currency,r.Capacity AS capacity, booking.DemoHostUsername(r.HostSubject) AS hostUsername, rate.Amount AS amount, ISNULL(g.ReviewCount,0) AS reviewCount,
    CAST(CAST(g.RatingSum AS decimal(10,2))/NULLIF(g.ReviewCount,0) AS decimal(4,2)) AS rating
    FROM booking.Room r LEFT JOIN booking.Rating g ON g.RoomId=r.Id
    CROSS APPLY(SELECT COALESCE(SUM(p.Price),0)+(DATEDIFF(day,@start,@end)-COUNT(p.Price))*r.Price AS Amount FROM booking.Nights(@start,@end) n
@@ -94,9 +95,18 @@ BEGIN
  SET @body=(SELECT JSON_QUERY((SELECT TOP(100) r.Id AS id,r.RoomId AS roomId,r.CheckIn AS checkIn,r.CheckOut AS checkOut,r.Status AS status,
   r.Amount AS amount,r.Currency AS currency,ISNULL(p.State,'Queued') AS paymentState,ISNULL(e.State,'Waiting') AS emailState,
   r.PaymentMode AS paymentMode,CASE WHEN p.Operation='checkout' THEN p.BankTransferId END AS bankIntentId,
+  rf.State AS refundState,rf.BankDispositionId AS refundBankDispositionId,
+  rf.BankDispositionTransferId AS refundBankTransferId,
+  COALESCE(hp.State,CASE WHEN r.PaymentMode='hosted' AND r.Status='Confirmed' AND COALESCE(r.HostedPayee,pr.HostedHostAccount)>0 THEN 'Scheduled' END) AS payoutState,
+  CASE WHEN r.PaymentMode='hosted' AND COALESCE(r.HostedPayee,pr.HostedHostAccount)>0 THEN
+    CONVERT(varchar(33),r.PayoutEligibleAt,126)+'Z' END AS payoutEligibleAt,
+  hp.BankDispositionId AS payoutBankDispositionId,hp.BankDispositionTransferId AS payoutBankTransferId,
   JSON_QUERY((SELECT TOP(100) m.Sequence AS sequence,m.Text AS text,CONVERT(varchar(33),m.CreatedAt,126)+'Z' AS createdAt
     FROM booking.Message m WHERE m.ReservationId=r.Id ORDER BY m.Sequence FOR JSON PATH)) AS messages
-  FROM booking.Reservation r LEFT JOIN booking.PaymentJob p ON p.ReservationId=r.Id AND p.Operation IN('pay','checkout')
+  FROM booking.Reservation r JOIN booking.Room pr ON pr.Id=r.RoomId
+   LEFT JOIN booking.PaymentJob rf ON rf.ReservationId=r.Id AND rf.Operation='hostrefund'
+   LEFT JOIN booking.PaymentJob hp ON hp.ReservationId=r.Id AND hp.Operation='hostpayout'
+   LEFT JOIN booking.PaymentJob p ON p.ReservationId=r.Id AND p.Operation IN('pay','checkout')
    LEFT JOIN booking.Event e ON e.ReservationId=r.Id AND e.Kind='confirmation'
   WHERE r.CustomerId=@customer ORDER BY r.CreatedAt DESC FOR JSON PATH)) AS reservations FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
  ELSE IF @action='pricing'
@@ -161,12 +171,53 @@ BEGIN
  ELSE IF @action IN('message','review','cancel','payout')
  BEGIN
   BEGIN TRAN;
-  SELECT @room=RoomId,@amount=Amount,@state=Status,@end=CheckOut,@originalMode=PaymentMode FROM booking.Reservation WITH(UPDLOCK) WHERE Id=@reservation AND CustomerId=@customer;
+  SELECT @room=RoomId,@amount=Amount,@state=Status,@end=CheckOut,@originalMode=PaymentMode,@payoutEligibleAt=PayoutEligibleAt FROM booking.Reservation WITH(UPDLOCK) WHERE Id=@reservation AND CustomerId=@customer;
   IF @room IS NULL BEGIN SET @code=404; SET @error=N'Reservation not found.'; END
-  ELSE IF @originalMode='hosted' AND @action IN('cancel','payout')
+  ELSE IF @originalMode='hosted' AND @action='cancel'
   BEGIN
-   SET @code=409;
-   SET @error=N'Hosted approval can be declined at the bank. Refund and payout are not part of this demo.';
+   IF @state IN('RefundPending','Refunded','RefundReview')
+    SET @body=(SELECT @state AS status FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+   ELSE IF @state='PendingPayment'
+   BEGIN SET @code=409; SET @error=N'Decline the pending approval at the bank, or wait for its result.'; END
+   ELSE IF @state<>'Confirmed'
+   BEGIN SET @code=409; SET @error=N'Only a confirmed booking can be refunded.'; END
+   ELSE IF EXISTS(SELECT 1 FROM booking.PaymentJob WHERE ReservationId=@reservation AND Operation='hostpayout')
+   BEGIN SET @code=409; SET @error=N'Host payout has started. The bank will not refund an intent reserved for payout.'; END
+   ELSE
+   BEGIN
+    DECLARE @checkoutIntent uniqueidentifier=(SELECT BankTransferId FROM booking.PaymentJob
+      WHERE ReservationId=@reservation AND Operation='checkout' AND State='Settled');
+    IF @checkoutIntent IS NULL
+    BEGIN SET @code=409; SET @error=N'Bank settlement has not been reconciled.'; END
+    ELSE
+    BEGIN
+     INSERT booking.PaymentJob(Id,ReservationId,Operation,FromAccount,ToAccount,Amount,Mode,BankTransferId)
+      VALUES(NEWID(),@reservation,'hostrefund',0,0,@amount,'normal',@checkoutIntent);
+     UPDATE booking.Reservation SET Status='RefundPending' WHERE Id=@reservation;
+     SET @code=202;
+     SET @body=N'{"status":"RefundPending"}';
+    END
+   END
+  END
+  ELSE IF @originalMode='hosted' AND @action='payout'
+  BEGIN
+   -- Hosted payouts are automatic, not a way for a browser to force the release date.
+   DECLARE @hostedPayoutState varchar(16)=(SELECT State FROM booking.PaymentJob
+    WHERE ReservationId=@reservation AND Operation='hostpayout');
+   IF @state<>'Confirmed'
+   BEGIN SET @code=409; SET @error=N'Only a confirmed hosted booking is eligible for payout.'; END
+   ELSE IF @hostedPayoutState IS NULL AND @payoutEligibleAt>SYSUTCDATETIME()
+   BEGIN SET @code=409; SET @error=N'Hosted payouts are released five minutes after the scheduled 11:00 UTC checkout.'; END
+   ELSE IF @hostedPayoutState IS NULL AND NOT EXISTS(SELECT 1 FROM booking.Reservation r JOIN booking.Room m ON m.Id=r.RoomId
+      WHERE r.Id=@reservation AND COALESCE(r.HostedPayee,m.HostedHostAccount)>0)
+   BEGIN SET @code=409; SET @error=N'No hosted bank account is configured for this room.'; END
+   ELSE
+   BEGIN
+    SET @code=IIF(@hostedPayoutState IS NULL,202,200);
+    SET @body=(SELECT COALESCE(@hostedPayoutState,'Scheduled') AS payoutState,
+      CONVERT(varchar(33),@payoutEligibleAt,126)+'Z' AS payoutEligibleAt
+     FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+   END
   END
   ELSE IF @action='message'
   BEGIN

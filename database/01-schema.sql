@@ -67,6 +67,23 @@ BEGIN
  INSERT booking.Room(Id,CityId,Name,Price,Capacity,IsFixture) VALUES (9000,1,N'Isolated scenario room',12000,4,1);
 END
 GO
+IF COL_LENGTH('booking.Room','HostSubject') IS NULL
+ ALTER TABLE booking.Room ADD HostSubject nvarchar(255) COLLATE Latin1_General_100_BIN2 NULL;
+IF COL_LENGTH('booking.Room','HostedHostAccount') IS NULL
+ ALTER TABLE booking.Room ADD HostedHostAccount bigint NULL;
+GO
+CREATE OR ALTER FUNCTION booking.DemoHostUsername(@subject nvarchar(255))
+RETURNS nvarchar(10)
+WITH SCHEMABINDING
+AS
+BEGIN
+ RETURN CASE @subject COLLATE Latin1_General_100_BIN2
+  WHEN N'42000000-0000-4000-8000-000000000001' THEN N'host1'
+  WHEN N'42000000-0000-4000-8000-000000000002' THEN N'host2'
+  WHEN N'42000000-0000-4000-8000-000000000003' THEN N'host3'
+ END;
+END;
+GO
 IF COL_LENGTH('booking.Customer','OidcSubject') IS NULL
 BEGIN
  ALTER TABLE booking.Customer ALTER COLUMN BankAccount bigint NULL;
@@ -86,16 +103,46 @@ GO
 IF COL_LENGTH('booking.Reservation','PaymentMode') IS NULL
  ALTER TABLE booking.Reservation ADD PaymentMode varchar(8) NOT NULL CONSTRAINT DF_Reservation_PaymentMode DEFAULT 'bundled';
 GO
+IF COL_LENGTH('booking.Reservation','HostedPayee') IS NULL
+ ALTER TABLE booking.Reservation ADD HostedPayee bigint NULL;
+IF COL_LENGTH('booking.Reservation','CheckoutAt') IS NULL
+ ALTER TABLE booking.Reservation ADD CheckoutAt datetime2(0) NULL;
+GO
+-- The date-only lab has a fixed 11:00 UTC checkout. Older rows use the same policy.
+IF COL_LENGTH('booking.Reservation','PayoutEligibleAt') IS NULL
+ ALTER TABLE booking.Reservation ADD PayoutEligibleAt AS
+    DATEADD(minute,5,COALESCE(CheckoutAt,DATEADD(hour,11,CONVERT(datetime2(0),CheckOut)))) PERSISTED;
+GO
+IF COL_LENGTH('booking.PaymentJob','BankDispositionId') IS NULL
+ ALTER TABLE booking.PaymentJob ADD BankDispositionId uniqueidentifier NULL;
+IF COL_LENGTH('booking.PaymentJob','BankDispositionTransferId') IS NULL
+ ALTER TABLE booking.PaymentJob ADD BankDispositionTransferId uniqueidentifier NULL;
+GO
 DECLARE @oldPaymentCheck sysname;
 SELECT @oldPaymentCheck=name FROM sys.check_constraints
- WHERE parent_object_id=OBJECT_ID('booking.PaymentJob') AND definition LIKE '%Operation%' AND definition NOT LIKE '%checkout%';
+ WHERE parent_object_id=OBJECT_ID('booking.PaymentJob') AND definition LIKE '%Operation%' AND definition NOT LIKE '%hostpayout%';
 IF @oldPaymentCheck IS NOT NULL
 BEGIN
  DECLARE @drop nvarchar(300)=N'ALTER TABLE booking.PaymentJob DROP CONSTRAINT '+QUOTENAME(@oldPaymentCheck);
  EXEC sys.sp_executesql @drop;
 END;
-IF NOT EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID('booking.PaymentJob') AND definition LIKE '%checkout%')
- ALTER TABLE booking.PaymentJob ADD CONSTRAINT CK_PaymentJob_Operation CHECK(Operation IN('pay','refund','compensate','payout','checkout'));
+IF NOT EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID('booking.PaymentJob') AND definition LIKE '%hostpayout%')
+ ALTER TABLE booking.PaymentJob ADD CONSTRAINT CK_PaymentJob_Operation CHECK(Operation IN('pay','refund','compensate','payout','checkout','hostrefund','hostpayout'));
+IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('booking.PaymentJob') AND name='UX_PaymentJob_HostedDisposition')
+ CREATE UNIQUE INDEX UX_PaymentJob_HostedDisposition ON booking.PaymentJob(ReservationId)
+ WHERE Operation IN('hostrefund','hostpayout');
+SET ANSI_NULLS ON;
+SET ANSI_PADDING ON;
+SET ANSI_WARNINGS ON;
+SET ARITHABORT ON;
+SET CONCAT_NULL_YIELDS_NULL ON;
+SET QUOTED_IDENTIFIER ON;
+SET NUMERIC_ROUNDABORT OFF;
+IF EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('booking.Reservation') AND name='IX_Reservation_HostedPayout')
+ DROP INDEX IX_Reservation_HostedPayout ON booking.Reservation;
+IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('booking.Reservation') AND name='IX_Reservation_HostedPayoutAt')
+ CREATE INDEX IX_Reservation_HostedPayoutAt ON booking.Reservation(PaymentMode,Status,PayoutEligibleAt,Id)
+ INCLUDE(RoomId,Amount,HostedPayee);
 GO
 CREATE OR ALTER FUNCTION booking.Nights(@start date,@end date)
 RETURNS TABLE AS RETURN

@@ -17,6 +17,7 @@ services:
       BOOKING_GUEST_ONE_PASSWORD: "${BOOKING_GUEST_ONE_PASSWORD:?Run node scripts/setup-auth.mjs}"
       BOOKING_GUEST_TWO_PASSWORD: "${BOOKING_GUEST_TWO_PASSWORD:?Run node scripts/setup-auth.mjs}"
       BOOKING_CHECKOUT_SECRET: "${BOOKING_CHECKOUT_SECRET:?Run node scripts/setup-auth.mjs}"
+      LAB_DEMO_PASSWORD: "${LAB_DEMO_PASSWORD:?Run node scripts/setup-auth.mjs}"
       BOOKING_OPERATOR_PASSWORD: "${BOOKING_OPERATOR_PASSWORD:?Run node scripts/setup-auth.mjs}"
       BOOKING_WORKER_CLIENT_SECRET: "${BOOKING_WORKER_CLIENT_SECRET:?Run node scripts/setup-auth.mjs}"
       BOOKING_PROVISION_CLIENT_SECRET: "${BOOKING_PROVISION_CLIENT_SECRET:?Run node scripts/setup-auth.mjs}"
@@ -42,6 +43,16 @@ services:
     volumes:
       - "booking-realm:/opt/keycloak/data/import:ro"
       - "booking-keycloak:/opt/keycloak/data"
+  identity-demo-upgrade:
+    image: node:24-alpine
+    depends_on:
+      keycloak: {condition: service_started}
+    environment:
+      KEYCLOAK_ADMIN_PASSWORD: "${BOOKING_KEYCLOAK_ADMIN_PASSWORD:?Run node scripts/setup-auth.mjs}"
+      LAB_DEMO_PASSWORD: "${LAB_DEMO_PASSWORD:?Run node scripts/setup-auth.mjs}"
+    volumes:
+      - "./identity:/app:ro"
+    command: ["node", "/app/upgrade-demo-users.mjs"]
 networks:
   default:
     name: architecture-identity

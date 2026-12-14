@@ -67,7 +67,7 @@ export function Booking({ catalog, ready, hosted, onBook, onBackend }: Props) {
     {searched && <div className="results">
       <h3>{searched.rooms.length ? `${searched.rooms.length} matching ${searched.rooms.length === 1 ? 'room' : 'rooms'}` : 'No rooms match those dates'}</h3>
       {searched.rooms.map(room => <article className="room" key={room.id}>
-        <div><h4>{room.name}</h4><p>Up to {room.capacity} guests</p></div>
+        <div><h4>{room.name}</h4><p>Up to {room.capacity} guests{room.hostUsername ? ` · ${room.hostUsername}` : ''}</p></div>
         <div className="room-price"><strong>{money(room.amount ?? room.price, room.currency)}</strong><small>{room.amount === undefined ? ' per night' : ' stay estimate'}</small></div>
         <button type="button" className="secondary small" disabled={!!running || !ready} onClick={() => void perform(String(room.id), async () => {
           setSelection(null);

@@ -7,7 +7,59 @@ internal sealed class HostedBankClient(HttpClient client)
 {
     private sealed record Intent(Guid Id, long Amount, string? Currency, string? Status, Guid BookingReference);
 
-    internal async Task<BankOutcome> Reconcile(PaymentClaim claim, CancellationToken token)
+    private sealed record Disposition(Guid Id, string? Kind, long Amount, string? Currency, string? Status, Guid? TransferId);
+
+    internal Task<BankOutcome> Reconcile(PaymentClaim claim, CancellationToken token) => claim.Operation switch
+    {
+        "hostrefund" => ReconcileDisposition(claim, "refund", token),
+        "hostpayout" => ReconcileDisposition(claim, "payout", token),
+        _ => ReconcileIntent(claim, token),
+    };
+
+    private async Task<BankOutcome> ReconcileDisposition(PaymentClaim claim, string operation, CancellationToken token)
+    {
+        var known = claim.BankDispositionId;
+        BankOutcome Unknown() => new("Unknown", claim.BankTransferId, known);
+        if (claim.Id == Guid.Empty || claim.BankTransferId is not { } intent || intent == Guid.Empty ||
+            claim.Amount <= 0 || (operation == "payout" && claim.ToAccount <= 0))
+            return Unknown();
+
+        try
+        {
+            using var request = known.HasValue
+                ? new HttpRequestMessage(HttpMethod.Get, $"api/payment-intents/{intent:D}/disposition")
+                : new HttpRequestMessage(HttpMethod.Post, $"api/payment-intents/{intent:D}/{operation}");
+            if (!known.HasValue)
+            {
+                request.Headers.Add("Idempotency-Key", claim.Id.ToString("D"));
+                request.Content = operation == "payout"
+                    ? JsonContent.Create(new { hostAccount = claim.ToAccount }, options: BankClient.Json)
+                    : JsonContent.Create(new { }, options: BankClient.Json);
+            }
+            using var response = await client.SendAsync(request, token);
+            // 409/404 can be lease races or temporarily unknown bank state. Never treat HTTP errors as
+            // a debit/refund or create a competing disposition with a different idempotency key.
+            if (!response.IsSuccessStatusCode) return Unknown();
+            var disposition = await response.Content.ReadFromJsonAsync<Disposition>(BankClient.Json, token);
+            if (disposition is null || disposition.Id == Guid.Empty ||
+                (known.HasValue && disposition.Id != known.Value) ||
+                !string.Equals(disposition.Kind, operation, StringComparison.OrdinalIgnoreCase) ||
+                disposition.Amount != claim.Amount || disposition.Currency != "EUR")
+                return Unknown();
+            var validTransfer = disposition.TransferId is { } transfer && transfer != Guid.Empty;
+            if ((disposition.Status is "Settled" or "Rejected" or "Returned") && !validTransfer)
+                return new("Unknown", intent, disposition.Id);
+            return new(disposition.Status is "Pending" or "Settled" or "Rejected" or "Returned"
+                ? disposition.Status : "Unknown", intent, disposition.Id, validTransfer ? disposition.TransferId : null);
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested &&
+            ex is HttpRequestException or JsonException or NotSupportedException or IOException or OperationCanceledException)
+        {
+            return Unknown();
+        }
+    }
+
+    private async Task<BankOutcome> ReconcileIntent(PaymentClaim claim, CancellationToken token)
     {
         var known = claim.BankTransferId;
         if (claim.Operation != "checkout" || claim.Id == Guid.Empty || claim.Amount <= 0 ||

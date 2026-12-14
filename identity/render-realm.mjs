@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { demoCheckoutRoles, demoUsers } from './demo-users.mjs';
 
 const required = name => {
   const value=process.env[name];
@@ -10,6 +11,7 @@ const base = new URL(process.env.BOOKING_WEB_ORIGIN || 'http://localhost:8090').
 const dotnet = new URL(process.env.BOOKING_DOTNET_ORIGIN || 'http://localhost:8091').origin;
 const rust = new URL(process.env.BOOKING_RUST_ORIGIN || 'http://localhost:8092').origin;
 const origins = [...new Set([base, dotnet, rust].flatMap(o => o.startsWith('http://localhost:') ? [o, o.replace('localhost','127.0.0.1')] : [o]))];
+const demoPassword=required('LAB_DEMO_PASSWORD');
 const paymentsApi='booking-payments-api';
 const bank = ['transfers:create','transfers:read','transfers:return','accounts:write'];
 const audience = client => ({
@@ -48,9 +50,9 @@ writeFileSync(target,JSON.stringify({
   realm:'architecture-labs',enabled:true,registrationAllowed:false,loginWithEmailAllowed:false,
   resetPasswordAllowed:false,sslRequired:'none',accessTokenLifespan:120,ssoSessionIdleTimeout:1800,
   bruteForceProtected:true,
-  roles:{client:{'booking-api':['customer','operator'].map(name=>({name})),[paymentsApi]:bank.map(name=>({name})), 'bank-api':bankFragment.roles.client['bank-api']}},
+  roles:{client:{'booking-api':['customer','operator','host'].map(name=>({name})),[paymentsApi]:bank.map(name=>({name})), 'bank-api':bankFragment.roles.client['bank-api']}},
   clientScopeMappings:{
-    'booking-api':[{client:'booking-web',roles:['customer','operator']}],
+    'booking-api':[{client:'booking-web',roles:['customer','operator','host']}],
     [paymentsApi]:[
       {client:'booking-worker',roles:bank.slice(0,3)},
       {client:'booking-provisioner',roles:['accounts:write']},
@@ -75,13 +77,14 @@ writeFileSync(target,JSON.stringify({
     guest('guest-one',required('BOOKING_GUEST_ONE_PASSWORD')),
     guest('guest-two',required('BOOKING_GUEST_TWO_PASSWORD')),
     guest('operator',required('BOOKING_OPERATOR_PASSWORD'),true),
+    ...demoUsers('architecture-labs',demoPassword),
     ...bankFragment.users,
     account('booking-worker',bank.slice(0,3)),account('booking-provisioner',['accounts:write']),
   ],
 },null,2),{mode:0o644});
 
 // The production-style lab uses a distinct bank issuer and authentication session.
-const checkoutRoles=['intents:create','intents:read'];
+const checkoutRoles=demoCheckoutRoles;
 const bankRealm={
   ...bankFragment,
   realm:'banking-lab',
@@ -101,7 +104,7 @@ const bankRealm={
     {client:'bank-readonly',roles:['accounts:read']},
     {client:'booking-checkout',roles:checkoutRoles},
   ]},
-  users:[...bankFragment.users.map(user=>user.username==='bank-demo'
+  users:[...demoUsers('banking-lab',demoPassword),...bankFragment.users.map(user=>user.username==='bank-demo'
     ? {...user,id:'33333333-3333-4333-8333-333333333333'}
     : user.username==='bank-other' ? {...user,id:'44444444-4444-4444-8444-444444444444'} : user),{
     username:'service-account-booking-checkout',enabled:true,serviceAccountClientId:'booking-checkout',
