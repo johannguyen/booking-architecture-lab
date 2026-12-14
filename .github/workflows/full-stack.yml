@@ -6,6 +6,8 @@ jobs:
   compose:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      COMPOSE_PROFILES: search-index
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -16,6 +18,12 @@ jobs:
       - run: docker compose -f identity.compose.yaml up -d
       - run: docker compose up --build -d
       - run: node --env-file=.env tests/full-stack.mjs
+      - run: |
+          docker compose exec -T sql sh -c 'exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b -d BookingLab' < tests/search-contract.sql
+      - run: node --env-file=.env tests/search-cache.mts
+        env:
+          BOOKING_TEST_CACHE_OUTAGE: "1"
+          BOOKING_TEST_SEARCH_INDEX: "1"
       - run: |
           docker compose stop dotnet
           node --env-file=.env tests/full-stack.mjs rust-only

@@ -1,8 +1,8 @@
 import { accessToken } from './auth';
 
 export type Country = { code: string; name: string };
-export type City = { id: number; countryCode: string; name: string };
-export type Room = { id: number; cityId: number; name: string; price: number; currency: string; capacity: number; hostUsername?: string; amount?: number };
+export type City = { id: number; countryCode: string; name: string; latitude?: number | null; longitude?: number | null };
+export type Room = { id: number; cityId: number; name: string; price: number; currency: string; capacity: number; hostUsername?: string; amount?: number; rating?: number | null; reviewCount?: number; distanceKm?: number | null };
 export type Catalog = { countries: Country[]; cities: City[]; rooms: Room[] };
 export type Account = { id: string; name: string; bankAccount: string | number | null; status: 'Pending' | 'Ready' };
 export const accountReady = (account: Account | null): boolean => account?.status === 'Ready';

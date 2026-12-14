@@ -1,6 +1,9 @@
 mod api;
 mod auth;
+mod cache;
+mod cache_key;
 mod database;
+mod suggestions;
 
 use std::{env, error::Error};
 
@@ -27,10 +30,11 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let database = database::Database::new(&connection, limit)?;
     let auth = auth::Auth::from_env()?;
     let payment_mode = api::PaymentMode::from_env()?;
+    let cache = cache::Cache::from_env();
     let address = env::var("BOOKING_BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
     let listener = TcpListener::bind(&address).await?;
     tracing::info!(%address, limit, payment_mode = payment_mode.as_str(), "booking API listening");
-    axum::serve(listener, api::router(database, auth, payment_mode))
+    axum::serve(listener, api::router(database, auth, payment_mode, cache))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())

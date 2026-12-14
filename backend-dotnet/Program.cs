@@ -11,7 +11,12 @@ var paymentProfile = PaymentProfile.Load(builder.Configuration);
 builder.Services.AddSingleton(paymentProfile);
 builder.Services.AddControllers();
 builder.Services.AddSingleton<ProcedureGateway>();
-if (role == "api") builder.Services.AddBookingIdentity(builder.Configuration);
+BookingLab.Search.SearchRegistration.AddDestinationSuggestions(builder.Services, role == "worker");
+if (role == "api")
+{
+    builder.Services.AddBookingIdentity(builder.Configuration);
+    builder.Services.AddSingleton<BookingCache>();
+}
 if (role == "worker")
 {
     builder.Services.AddSingleton(TimeProvider.System);
@@ -43,6 +48,7 @@ app.Use(async (context, next) =>
     if (context.Request.Path.StartsWithSegments("/api"))
     {
         context.Response.Headers["X-Booking-Backend"] = "dotnet";
+        context.Response.Headers["X-Booking-Cache"] = "BYPASS";
         context.Response.Headers.CacheControl = "no-store";
         context.Response.Headers.XContentTypeOptions = "nosniff";
         context.Response.OnStarting(() =>

@@ -116,3 +116,26 @@ details .stack { margin-top: 8px; max-width: 450px; }
 .approve-payment { margin-top: 9px; }
 .approve-payment a { display: inline-flex; align-items: center; text-decoration: none; }
 .payment-return { margin: 0 0 10px; padding: 8px 10px; border-left: 3px solid var(--pine); background: #e9eee2; color: var(--pine); font-size: .88rem; }
+.booking-fields.search-fields label { grid-column: span 2; }
+.booking-fields.search-fields .search-keywords { grid-column: 1 / -1; }
+.booking-fields.search-fields .search-location { grid-column: span 3; }
+.filter-fields { margin: 8px 0 2px; padding: 0; border: 0; min-width: 0; }
+.filter-fields .nearby-filter { grid-column: 1 / -1; }
+.nearby-filter input:disabled { opacity: .6; }
+.load-rooms { margin-top: 9px; }
+@media (max-width: 460px) {
+  .booking-fields.search-fields label, .booking-fields.search-fields .search-location { grid-column: auto; }
+}
+.search-keywords { position: relative; min-width: 0; }
+.search-keywords > label { margin-bottom: 4px; }
+.suggestions {
+  position: absolute; z-index: 4; left: 0; right: 0; top: 100%; margin: 3px 0 0;
+  padding: 3px; list-style: none; max-height: 270px; overflow-y: auto;
+  background: #fffdf6; border: 1px solid #9fa997; border-radius: 6px; box-shadow: 0 4px 16px #232b202b;
+}
+.suggestions li {
+  display: flex; justify-content: space-between; gap: 7px; padding: 7px 8px; align-items: baseline;
+  border-radius: 3px; color: var(--pine); cursor: pointer; font-size: .88rem; overflow-wrap: anywhere;
+}
+.suggestions li:hover, .suggestions li[aria-selected="true"] { background: #dce8d6; }
+.suggestions small { color: var(--muted); font-size: .72rem; white-space: nowrap; }

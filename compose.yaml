@@ -12,6 +12,33 @@ x-booking-oidc: &booking-oidc
   Auth__WebClient: booking-web
   Auth__AllowHttpMetadata: "true"
 services:
+  opensearch:
+    image: opensearchproject/opensearch:2.19.4
+    profiles: [search-index]
+    restart: unless-stopped
+    networks: [search-index]
+    environment:
+      discovery.type: single-node
+      node.store.allow_mmap: "false"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      DISABLE_SECURITY_PLUGIN: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:9200/_cluster/health"]
+      interval: 5s
+      timeout: 2s
+      retries: 20
+      start_period: 25s
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    networks: [cache]
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 1s
+      retries: 10
   sql:
     image: mcr.microsoft.com/mssql/server:2022-latest
     platform: linux/amd64
@@ -83,27 +110,32 @@ services:
       RailUrl: http://rail:8080
       ConnectionStrings__Lab: "Server=sql;Database=BankLab;User ID=lab_bank;Password=${BANK_APP_PASSWORD:-BankApi_OnlyLocal1!};Encrypt=True;TrustServerCertificate=True"
   dotnet:
-    networks: [default, identity]
+    networks: [default, identity, cache, search-index]
     <<: *backend
     image: booking-lab-dotnet:local
     build: ./backend-dotnet
     environment:
       <<: *booking-oidc
+      REDIS_URL: "${BOOKING_REDIS_URL-redis://redis:6379/}"
+      OPENSEARCH_URL: "${BOOKING_OPENSEARCH_URL-http://opensearch:9200}"
       ConnectionStrings__Booking: *reservation-db
   rust:
-    networks: [default, identity]
+    networks: [default, identity, cache, search-index]
     <<: *backend
     build: ./backend-rust
     environment:
       <<: *booking-oidc
+      REDIS_URL: "${BOOKING_REDIS_URL-redis://redis:6379/}"
+      OPENSEARCH_URL: "${BOOKING_OPENSEARCH_URL-http://opensearch:9200}"
       ConnectionStrings__Booking: *reservation-db
   booking-worker:
-    networks: [default, identity]
+    networks: [default, identity, search-index]
     <<: *backend
     image: booking-lab-dotnet:local
     build: ./backend-dotnet
     environment:
       BOOKING_ROLE: worker
+      OPENSEARCH_URL: "${BOOKING_OPENSEARCH_URL-http://opensearch:9200}"
       BankUrl: http://bank:8080
       Auth__AllowHttpMetadata: "true"
       BankAuth__TokenEndpoint: http://lab-keycloak:8080/realms/architecture-labs/protocol/openid-connect/token
@@ -130,6 +162,10 @@ services:
 volumes:
   booking-data:
 networks:
+  cache:
+    internal: true
+  search-index:
+    internal: true
   identity:
     name: architecture-identity
     external: true

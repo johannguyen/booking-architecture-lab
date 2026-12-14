@@ -84,6 +84,17 @@ BEGIN
  END;
 END;
 GO
+-- Demo city-centre coordinates, not individual listing geocodes.
+IF COL_LENGTH('booking.City','Latitude') IS NULL
+ ALTER TABLE booking.City ADD Latitude decimal(9,6) NULL,Longitude decimal(9,6) NULL;
+GO
+IF NOT EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID('booking.City') AND name='CK_City_SearchCoordinates')
+ ALTER TABLE booking.City ADD CONSTRAINT CK_City_SearchCoordinates CHECK(
+  (Latitude IS NULL AND Longitude IS NULL) OR
+  (Latitude IS NOT NULL AND Longitude IS NOT NULL AND Latitude BETWEEN -90 AND 90 AND Longitude BETWEEN -180 AND 180));
+IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('booking.City') AND name='IX_City_SearchCountry')
+ CREATE INDEX IX_City_SearchCountry ON booking.City(CountryCode,Id) INCLUDE(Name,Latitude,Longitude);
+GO
 IF COL_LENGTH('booking.Customer','OidcSubject') IS NULL
 BEGIN
  ALTER TABLE booking.Customer ALTER COLUMN BankAccount bigint NULL;
@@ -143,6 +154,13 @@ IF EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('booking.Reservati
 IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('booking.Reservation') AND name='IX_Reservation_HostedPayoutAt')
  CREATE INDEX IX_Reservation_HostedPayoutAt ON booking.Reservation(PaymentMode,Status,PayoutEligibleAt,Id)
  INCLUDE(RoomId,Amount,HostedPayee);
+GO
+IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('booking.Room') AND name='IX_Room_SearchCityCapacity')
+ CREATE INDEX IX_Room_SearchCityCapacity ON booking.Room(CityId,Capacity,Id)
+ INCLUDE(Name,Price,Currency,HostSubject) WHERE IsFixture=0;
+-- The new covering city/capacity index replaces this redundant demo index.
+IF EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('booking.Room') AND name='IX_Room_City_Capacity')
+ DROP INDEX IX_Room_City_Capacity ON booking.Room;
 GO
 CREATE OR ALTER FUNCTION booking.Nights(@start date,@end date)
 RETURNS TABLE AS RETURN

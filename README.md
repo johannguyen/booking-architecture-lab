@@ -79,3 +79,30 @@ The PIN is only a local demo confirmation, not a replacement for Bank sign-in. `
    ```
 
    Add `BOOKING_TEST_FRESH_DB=1` only if no demo transactions have run, to also assert the exact starting balances. The test verifies both API runtimes, the original-payer refund, no payout before five minutes, and one payout to the assigned host after the deadline.
+
+## Search and cache
+
+Search by country, city or name, or choose a radius around a city. Pick dates and guest count, then optionally filter by average nightly price or minimum rating. Sort by relevance, price, rating, or distance. Distances use approximate demo city coordinates, not individual apartment addresses. Load more results without repeating the previous page.
+
+Both APIs read the same SQL search projection and use the same private Redis cache. Catalog entries live for about a minute. Searches use a short TTL because availability, prices and ratings can change. If Redis is unavailable, browsing falls back to SQL. Quotes, holds, payments and refunds never depend on Redis; a result shown in search is not a guarantee of availability or price.
+
+```bash
+node --env-file=.env tests/search-cache.mts
+```
+
+The check compares results across engines, tests filters and pagination, and measures repeated requests on your local stack. On a disposable **bundled** Compose stack, add `BOOKING_TEST_CACHE_OUTAGE=1` to stop Redis briefly and verify SQL fallback. Set `BOOKING_REDIS_URL=` in `.env` and recreate both API containers to disable caching without stopping the lab.
+
+Redis is capped at 64 MB with [least-recently-used eviction](https://redis.io/docs/latest/develop/reference/eviction/). This is a working lab, not a benchmark for millions of listings. At that scale I would shard a separate geo/search index, publish availability and price changes into it, and keep the SQL reservation path authoritative.
+
+### OpenSearch autocomplete
+
+[Booking.com's published OpenSearch case study](https://opensearch.org/case-studies/migrating-booking-coms-autocomplete-workload-at-scale-to-opensearch/) covers accommodation autocomplete. The lab uses OpenSearch for destination and listing suggestions. Its main search narrows inventory by location and dates before ranking, inspired by [Airbnb's location retrieval write-up](https://airbnb.tech/ai-ml/transforming-location-retrieval-at-airbnb-a-journey-from-heuristics-to-reinforcement-learning/), not a copy of Airbnb's private stack or ranking models.
+
+Add `--profile search-index` when you start Booking. OpenSearch stays on a private Docker network, has no published port, and can be rebuilt from the SQL catalog. No reservation, payment, account or user records are sent to the index. If the index is missing or offline, submitting a search still works.
+
+```bash
+docker compose --profile search-index up --build -d
+BOOKING_TEST_SEARCH_INDEX=1 node --env-file=.env tests/search-cache.mts
+```
+
+For the cross-lab hosted setup, keep its Compose project and both Compose files; add the same profile when starting Booking. The optional switch avoids running a JVM just to try checkout on a smaller Docker machine. Do not expose this development OpenSearch node to the internet.
