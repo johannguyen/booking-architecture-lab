@@ -52,7 +52,7 @@ jobs:
         run: |
           node --env-file=.env scripts/register-merchant.mts booking-checkout 299999999988 http://localhost:8090/payment-return --allow-loopback-http --allow-payout
           node --env-file=.env scripts/register-merchant.mts webshop-checkout 299999999989 http://localhost:8095/payment-return --allow-loopback-http
-          node --env-file=.env -e 'const {appendFileSync}=require("node:fs"); for (const [key,value] of [["BANK_TEST_DEMO_PASSWORD",process.env.LAB_DEMO_PASSWORD],["BANK_DEMO_PASSWORD",process.env.BANK_DEMO_PASSWORD],["WEBSHOP_CHECKOUT_SECRET",process.env.WEBSHOP_CHECKOUT_SECRET]]) { if (!value) throw Error(key+" missing"); appendFileSync(process.env.GITHUB_ENV,key+"="+value+"\n"); }'
+          node --env-file=.env -e 'const {appendFileSync}=require("node:fs"); for (const [key,value] of [["BANK_TEST_DEMO_PASSWORD",process.env.LAB_DEMO_PASSWORD],["BANK_DEMO_PASSWORD",process.env.BANK_DEMO_PASSWORD],["WEBSHOP_CHECKOUT_SECRET",process.env.WEBSHOP_CHECKOUT_SECRET]]) { if (!value) throw Error(key+" missing"); process.stdout.write("::add-mask::"+value+"\n"); appendFileSync(process.env.GITHUB_ENV,key+"="+value+"\n"); }'
       - name: Configure only the Booking server with the credentials Bank issued
         run: docker compose --env-file .env --env-file bank-lab/.merchant-credentials/booking-checkout.env -p booking-hosted up --build -d
       - name: Confirm independent container networks
