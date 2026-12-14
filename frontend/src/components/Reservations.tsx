@@ -1,21 +1,24 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { approvalUrl, type PaymentSettings } from '../lib/payments';
 import { Channels } from './Channels';
 import { type Reservation, type Room, HttpError, localDate, messageOf, money, request, requestKey } from '../lib/api';
 
-type Props = { rooms: Room[]; ready: boolean; operator: boolean; revision: number; onRefresh: () => void; onBackend: (value: string | null) => void };
+type Props = { rooms: Room[]; ready: boolean; operator: boolean; payments: PaymentSettings; paymentReturn: boolean; revision: number; onRefresh: () => void; onBackend: (value: string | null) => void };
 const stateClass = (value: string | undefined) => {
   const v = value?.toLowerCase() ?? '';
-  if (/confirm|sent|paid|success|complete/.test(v)) return 'good';
+  if (/confirm|sent|paid|success|complete|settled/.test(v)) return 'good';
   if (/fail|declin|cancel|reject|expired/.test(v)) return 'bad';
   return 'pending';
 };
 function State({ title, value }: { title: string; value: string }) {
-  return <span className={'state ' + stateClass(value)}><span>{title}</span> {value || '—'}</span>;
+  return <span className={'state ' + stateClass(value)}><span>{title}</span> {value?.replace(/([a-z])([A-Z])/g, '$1 $2') || '—'}</span>;
 }
-export function Reservations({ rooms, ready, operator, revision, onRefresh, onBackend }: Props) {
+export function Reservations({ rooms, ready, operator, payments, paymentReturn, revision, onRefresh, onBackend }: Props) {
   const [items, setItems] = useState<Reservation[]>([]);
   const [problem, setProblem] = useState('');
   const [loaded, setLoaded] = useState(false);
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => { if (paymentReturn) panel.current?.focus(); }, [paymentReturn]);
   useEffect(() => {
     setItems([]); setLoaded(false); setProblem('');
   }, [ready]);
@@ -37,14 +40,17 @@ export function Reservations({ rooms, ready, operator, revision, onRefresh, onBa
     const timer = setInterval(() => { if (!document.hidden) void refresh(); }, 3500);
     return () => { active = false; controller.abort(); clearInterval(timer); };
   }, [ready, revision, onBackend]);
-  return <section className="panel history-panel" aria-labelledby="history-title">
+  return <section className="panel history-panel" id="reservations" ref={panel} tabIndex={paymentReturn ? -1 : undefined} aria-labelledby="history-title">
     <div className="panel-head"><div><p className="eyebrow">03 / lifecycle</p><h2 id="history-title">Reservations</h2></div>
       {ready && <button className="secondary small" type="button" onClick={onRefresh}>Refresh</button>}</div>
-    {problem && <p className="error" role="alert">{problem}</p>}
+    {paymentReturn && <p className="payment-return" role="status">Returned from Bank. Payment status below is checked with Booking.</p>}
+    {problem && <p className="error"  role="alert">{problem}</p>}
     {!ready ? <p className="muted">Reservations appear when your test account is ready.</p> :
       !loaded ? <p className="muted" role="status">Loading reservations…</p> :
       !items.length && !problem ? <p className="muted">No reservations yet.</p> : null}
-    <ul className="reservation-list">{items.map(r => <li className="reservation" key={r.id}>
+    <ul className="reservation-list">{items.map(r => {
+      const approve = approvalUrl(payments, r);
+      return <li className="reservation" key={r.id}>
       <div className="reserve-top"><div><h3>{rooms.find(room => room.id === r.roomId)?.name ?? r.roomId}</h3>
         <p>{r.checkIn} to {r.checkOut}</p></div><strong>{money(r.amount, r.currency)}</strong></div>
       <div className="states"><State title="Booking" value={r.status} /><State title="Payment" value={r.paymentState} /><State title="Email" value={r.emailState} /></div>
@@ -52,7 +58,11 @@ export function Reservations({ rooms, ready, operator, revision, onRefresh, onBa
       {!!r.messages?.length && <details><summary>Messages ({r.messages.length})</summary><ul className="message-list">
         {r.messages.map(m => <li key={m.sequence}>{m.text}</li>)}
       </ul></details>}
-    </li>)}</ul>
+      {approve && <div className="approve-payment">
+        <a className="primary" href={approve} rel="noreferrer" referrerPolicy="no-referrer">Continue to Bank</a>
+      </div>}
+    </li>;
+    })}</ul>
     {ready && <ReservationActions items={items} operator={operator} onRefresh={onRefresh} onBackend={onBackend} />}
     {operator && <Pricing rooms={rooms} onBackend={onBackend} />}
     {operator && <Channels rooms={rooms} onBackend={onBackend} />}

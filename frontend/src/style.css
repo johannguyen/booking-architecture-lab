@@ -113,3 +113,6 @@ details .stack { margin-top: 8px; max-width: 450px; }
 .signed-out { max-width: 37rem; display: grid; justify-items: start; gap: 8px; }
 .account-summary { grid-template-columns: min-content minmax(0, 1fr); overflow-wrap: anywhere; }
 @media (max-width: 460px) { .auth-controls { display: grid; justify-items: end; } .auth-controls .identity { max-width: 105px; } }
+.approve-payment { margin-top: 9px; }
+.approve-payment a { display: inline-flex; align-items: center; text-decoration: none; }
+.payment-return { margin: 0 0 10px; padding: 8px 10px; border-left: 3px solid var(--pine); background: #e9eee2; color: var(--pine); font-size: .88rem; }

@@ -5,10 +5,12 @@ import { Booking } from './components/Booking';
 import { Reservations } from './components/Reservations';
 import { Scenarios } from './components/Scenarios';
 import { type Account, type Catalog, accountReady, messageOf, request } from './lib/api';
-import { type Identity, signIn, signOut, startAuth } from './lib/auth';
+import { type Identity, onPaymentReturn, signIn, signOut, startAuth } from './lib/auth';
+import { bundledPayments, type PaymentSettings } from './lib/payments';
 import './style.css';
 
 function App() {
+  const [payments, setPayments] = useState<PaymentSettings>(bundledPayments);
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [checking, setChecking] = useState(true);
   const [authIssue, setAuthIssue] = useState('');
@@ -21,7 +23,7 @@ function App() {
     // Remove the previous demo's account secret if upgrading from that build.
     try { localStorage.removeItem('booking-lab.account.v1'); } catch { /* Storage may be disabled. */ }
     void startAuth(() => { if (active) { setIdentity(null); setBackend(''); setAuthAction(false); } })
-      .then(result => { if (active) setIdentity(result); })
+      .then(result => { if (active) { setIdentity(result.identity); setPayments(result.payments); } })
       .catch(error => { if (active) setAuthIssue(error instanceof Error ? error.message : 'Keycloak sign-in is unavailable.'); })
       .finally(() => { if (active) setChecking(false); });
     return () => { active = false; };
@@ -51,14 +53,14 @@ function App() {
       </div>
       {authIssue && <p className="error" role="alert">{authIssue} <button type="button" className="text-button" onClick={() => window.location.reload()}>Retry sign-in setup</button></p>}
       {checking ? <section className="panel" role="status">Checking your sign-in…</section> :
-        identity ? <Workspace operator={identity.operator} username={identity.username} onBackend={reportBackend} /> : !authIssue &&
+        identity ? <Workspace operator={identity.operator} username={identity.username} payments={payments} paymentReturn={onPaymentReturn()} onBackend={reportBackend} /> : !authIssue &&
           <section className="panel signed-out"><h2>Sign in to the booking lab</h2><p className="muted">Use your Keycloak test identity to book rooms and run scenarios.</p>
             <button type="button" className="primary" disabled={authAction} onClick={() => void handleAuth()}>Sign in with Keycloak</button></section>}
     </main>
   </>;
 }
 
-function Workspace({ operator, username, onBackend }: { operator: boolean; username: string; onBackend: (value: string | null) => void }) {
+function Workspace({ operator, username, payments, paymentReturn, onBackend }: { operator: boolean; username: string; payments: PaymentSettings; paymentReturn: boolean; onBackend: (value: string | null) => void }) {
   const [view, setView] = useState<'booking' | 'scenarios'>('booking');
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [account, setAccount] = useState<Account | null>(null);
@@ -71,6 +73,7 @@ function Workspace({ operator, username, onBackend }: { operator: boolean; usern
   const refresh = useCallback(() => setRevision(x => x + 1), []);
   const refreshAccount = useCallback(() => setAccountRevision(x => x + 1), []);
   const ready = accountReady(account);
+  const hosted = payments.paymentMode === 'hosted';
 
   useEffect(() => {
     const controller = new AbortController();
@@ -108,15 +111,15 @@ function Workspace({ operator, username, onBackend }: { operator: boolean; usern
       <div className="workspace">
         <div className="booking-side">
           {catalogIssue ? <section className="panel"><h2>Catalog unavailable</h2><p className="error" role="alert">{catalogIssue}</p><button className="secondary" type="button" onClick={() => setReload(x => x + 1)}>Retry</button></section>
-            : catalog ? <Booking catalog={catalog} ready={ready} onBook={refresh} onBackend={onBackend} />
+            : catalog ? <Booking catalog={catalog} ready={ready} hosted={hosted} onBook={refresh} onBackend={onBackend} />
             : <section className="panel" role="status">Loading catalog…</section>}
         </div>
         <div className="account-side">
-          <Accounts account={account} username={username} loading={accountLoading} issue={accountIssue} onRefresh={refreshAccount} onSave={next => {
+          <Accounts account={account} username={username} hosted={hosted} loading={accountLoading} issue={accountIssue} onRefresh={refreshAccount} onSave={next => {
             setAccount(next); refreshAccount();
           }} />
         </div>
-        <Reservations rooms={catalog?.rooms ?? []} ready={ready} operator={operator} revision={revision} onRefresh={refresh} onBackend={onBackend} />
+        <Reservations rooms={catalog?.rooms ?? []} ready={ready} payments={payments} paymentReturn={paymentReturn && hosted} operator={operator} revision={revision} onRefresh={refresh} onBackend={onBackend} />
       </div>
     </div>
     <div hidden={view !== 'scenarios'}><Scenarios onBackend={onBackend} /></div>

@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 const p=new URL('../.env',import.meta.url);
 let env='';
 try { env=readFileSync(p,'utf8'); } catch (e) { if(e.code!=='ENOENT')throw e; }
-const names=['BOOKING_KEYCLOAK_ADMIN_PASSWORD','BOOKING_GUEST_ONE_PASSWORD','BOOKING_GUEST_TWO_PASSWORD','BOOKING_OPERATOR_PASSWORD','BOOKING_WORKER_CLIENT_SECRET','BOOKING_PROVISION_CLIENT_SECRET','BANK_DEMO_PASSWORD','BANK_OTHER_PASSWORD','BANK_SERVICE_SECRET','BANK_READER_SECRET'];
+const names=['BOOKING_KEYCLOAK_ADMIN_PASSWORD','BOOKING_GUEST_ONE_PASSWORD','BOOKING_GUEST_TWO_PASSWORD','BOOKING_OPERATOR_PASSWORD','BOOKING_WORKER_CLIENT_SECRET','BOOKING_PROVISION_CLIENT_SECRET','BANK_DEMO_PASSWORD','BANK_OTHER_PASSWORD','BANK_SERVICE_SECRET','BANK_READER_SECRET','BOOKING_CHECKOUT_SECRET'];
 const added=names.filter(name=>!new RegExp('^'+name+'=.{20,}$','m').test(env));
 if (added.length) {
   env=env.split(/\r?\n/).filter(line=>!added.some(name=>line.startsWith(name+'='))).join('\n').trimEnd();

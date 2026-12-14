@@ -6,7 +6,7 @@ namespace BookingLab.Payments;
 
 public sealed record PaymentClaim(
     Guid Id, long Amount, long FromAccount, long ToAccount, string? Mode,
-    string? Operation, Guid? BankTransferId, Guid? LeaseId);
+    string? Operation, Guid? BankTransferId, Guid? LeaseId, Guid? ReservationId = null);
 
 public sealed record BankOutcome(string State, Guid? BankTransferId);
 

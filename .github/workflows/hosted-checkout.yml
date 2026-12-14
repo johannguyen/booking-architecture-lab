@@ -1,0 +1,44 @@
+name: Bank-hosted checkout
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  hosted:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: johannguyen/bank-architecture-lab
+          ref: a9ea0a2bfe0c2fe1041901079997faaa2a846518
+          path: bank-lab
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm --prefix bank-lab/frontend ci
+      - run: cd bank-lab/frontend && npx playwright install --with-deps chromium
+      - run: node scripts/setup-auth.mjs
+      - run: docker compose -f identity.compose.yaml up -d
+      - run: cd bank-lab && docker compose -p bank-hosted up --build -d
+      - run: docker compose -p booking-hosted -f compose.yaml -f compose.hosted.yaml up --build -d
+      - run: |
+          for target in \
+            http://localhost:8190/realms/banking-lab/.well-known/openid-configuration \
+            http://localhost:8081/health/ready \
+            http://localhost:8090/api/health; do
+            curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 2 --max-time 5 "$target" >/dev/null
+          done
+      - run: cd bank-lab && node --env-file=../.env tests/hosted-checkout.mjs
+      - run: node --env-file=.env tests/hosted-checkout.mjs
+      - if: failure()
+        run: |
+          docker compose -p booking-hosted -f compose.yaml -f compose.hosted.yaml logs --no-color || true
+          (cd bank-lab && docker compose -p bank-hosted logs --no-color) || true
+          docker compose -f identity.compose.yaml logs --no-color || true
+      - if: always()
+        run: |
+          docker compose -p booking-hosted -f compose.yaml -f compose.hosted.yaml down -v || true
+          (cd bank-lab && docker compose -p bank-hosted down -v) || true
+          docker compose -f identity.compose.yaml down -v || true

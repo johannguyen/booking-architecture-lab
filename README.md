@@ -34,3 +34,21 @@ See [architecture and scenario details](docs/architecture.md).
 ## Scope
 
 This is a runnable lab with production design patterns, not a production deployment. Keycloak browser login and service identities are real; the local Keycloak development mode, pre-created demo users and simulated bank are not production infrastructure. Countries are seeded catalog data; all money is test EUR, stored in integer cents. The confirmation mailbox is simulated, and regional failover scenarios model decisions inside one database; this Compose stack is not geographically replicated. The SQL database and workers are shared infrastructure, not independent per API.
+
+## Bank-hosted approval demo
+
+The optional hosted setup uses the **separate Bank Lab** rather than Booking's bundled simulator. It is still all simulated money. Use the matching Bank Lab source that implements payment intents.
+
+1. In Booking, run `node scripts/setup-auth.mjs`, then `docker compose -f identity.compose.yaml up -d`. One Keycloak process serves the Booking realm `architecture-labs` and the distinct Bank realm `banking-lab`.
+2. From the updated standalone Bank Lab, stop any older Bank container using port 8081, then run `docker compose -p bank-hosted up --build -d`. The new project name retains your old Bank demo data separately. Its private Docker gateway alias is `lab-bank-gateway`; the bank approval page opens at `http://localhost:8081`.
+3. If the bundled Booking app is running, stop it without deleting its volumes. From Booking run:
+   ```sh
+   docker compose -p booking-hosted -f compose.yaml -f compose.hosted.yaml up --build -d
+   ```
+4. Open [Booking](http://localhost:8090), sign in as `guest-one`, create a demo profile, reserve a room, and choose **Continue to bank**. On the bank page sign in as `bank-demo`, use the demo account with enough balance, confirm or decline the displayed amount and payee, and return to Booking. The passwords are separate entries in Booking's local, ignored `.env`.
+
+Booking starts an idempotent payment intent and polls its settled/declined outcome using a narrowly scoped service credential. Only the authenticated bank customer can authorize the debit. Booking never sees the bank token or account number, and browser redirects do not authorize or confirm anything. Declined or expired bank intents release inventory. Ambiguous bank responses keep the booking pending. Refunds and payouts for the hosted flow require a separate merchant operation and are not enabled in this demo.
+
+The existing bundled mode still runs with the regular Booking Compose file. If upgrading an already imported identity volume, add exact `/payment-return` redirects to the `booking-web` client for your configured Booking ports; existing realms are not overwritten on restart. The new `banking-lab` realm is imported if absent. Do not remove application data volumes to make identity config changes.
+
+Once both stacks are up, `node --env-file=.env tests/hosted-checkout.mjs` checks the two issuers, payer-only approval, exactly one debit across Bank API runtimes, confirmed Booking settlement, and decline releasing the room.

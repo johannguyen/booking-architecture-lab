@@ -55,6 +55,50 @@ Expect(await Run(compensate, req => Submit(req, HttpStatusCode.Accepted, new { i
     new BankOutcome("Returned", bank), "host-funded compensation maps receipt to refund");
 Expect(await Run(compensate with { BankTransferId = bank }, req => Get(req, "Returned")) ==
     new BankOutcome("Unknown", bank), "return of a compensation is not proof of guest refund");
+var reservation = Guid.Parse("1642ad91-e24c-45b0-a65c-3a4b67a38c6a");
+var checkout = seed with { Operation = "checkout", ReservationId = reservation, FromAccount = 0, ToAccount = 0 };
+async Task<BankOutcome> Checkout(PaymentClaim claim, params Func<HttpRequestMessage, HttpResponseMessage>[] replies)
+{
+    using var handler = new QueueHandler(replies);
+    using var http = new HttpClient(handler) { BaseAddress = new Uri("https://bank.invalid") };
+    var result = await new HostedBankClient(http).Reconcile(claim, CancellationToken.None);
+    Expect(handler.Remaining == 0, "hosted request count");
+    return result;
+}
+HttpResponseMessage CreateIntent(HttpRequestMessage req, HttpStatusCode code, object value)
+{
+    Expect(req.Method == HttpMethod.Post && req.RequestUri!.AbsolutePath == "/api/payment-intents", "intent creation URL");
+    Expect(req.Headers.GetValues("Idempotency-Key").Single() == work.ToString("D"), "checkout retry preserves job ID");
+    using var json = JsonDocument.Parse(req.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+    Expect(json.RootElement.GetProperty("amount").GetInt64() == seed.Amount &&
+        json.RootElement.GetProperty("currency").GetString() == "EUR" &&
+        json.RootElement.GetProperty("bookingReference").GetString() == reservation.ToString("D") &&
+        json.RootElement.EnumerateObject().Count() == 3, "no payer identity or bank credentials in creation request");
+    return Response(code, value);
+}
+HttpResponseMessage IntentStatus(HttpRequestMessage req, string status, long? amount = null, Guid? id = null, Guid? refId = null)
+{
+    Expect(req.Method == HttpMethod.Get && req.RequestUri!.AbsolutePath == $"/api/payment-intents/{bank:D}", "poll bank intent only");
+    return Response(HttpStatusCode.OK, new { id = id ?? bank, amount = amount ?? seed.Amount, currency = "EUR", status, bookingReference = refId ?? reservation });
+}
+var awaiting = new { id = bank, amount = seed.Amount, currency = "EUR", status = "AwaitingApproval", bookingReference = reservation };
+Expect(await Checkout(checkout, r => CreateIntent(r, HttpStatusCode.ServiceUnavailable, new { })) ==
+    new BankOutcome("Unknown", null), "unknown intent creation can be repeated only with original immutable key");
+Expect(await Checkout(checkout, r => CreateIntent(r, HttpStatusCode.Conflict, new { })) ==
+    new BankOutcome("Unknown", null), "bank conflict is not proof of declined consent");
+Expect(await Checkout(checkout, r => CreateIntent(r, HttpStatusCode.Created, awaiting)) ==
+    new BankOutcome("AwaitingApproval", bank), "creating intent awaits approval");
+var knownIntent = checkout with { BankTransferId = bank };
+foreach (var state in new[] { "AwaitingApproval", "Pending", "Settled", "Rejected", "Expired", "Returned" })
+    Expect(await Checkout(knownIntent, r => IntentStatus(r, state)) == new BankOutcome(state, bank),
+        "status must be reported from bank: " + state);
+Expect(await Checkout(knownIntent, r => IntentStatus(r, "Settled", amount: 99)) ==
+    new BankOutcome("Unknown", bank), "wrong amount is not settlement");
+Expect(await Checkout(knownIntent, r => IntentStatus(r, "Settled", id: Guid.NewGuid())) ==
+    new BankOutcome("Unknown", bank), "different bank intent is not settlement");
+Expect(await Checkout(knownIntent, r => IntentStatus(r, "Settled", refId: Guid.NewGuid())) ==
+    new BankOutcome("Unknown", bank), "different booking reference is not settlement");
+
 var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
 {
     ["BankAuth:TokenEndpoint"] = "https://identity.invalid/token",
@@ -62,11 +106,15 @@ var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Diction
     ["BankAuth:ClientSecret"] = "stub-pay",
     ["BankAuth:ProvisionClientId"] = "booking-provisioner",
     ["BankAuth:ProvisionClientSecret"] = "stub-provision",
+    ["HostedBank:TokenEndpoint"] = "https://bank-identity.invalid/token",
+    ["HostedBank:ClientId"] = "booking-checkout",
+    ["HostedBank:ClientSecret"] = "stub-checkout",
 }).Build();
 Func<HttpRequestMessage, HttpResponseMessage> Token(string identity, string secret, string access) => request =>
 {
     var form = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
-    Expect(request.RequestUri!.AbsoluteUri == "https://identity.invalid/token", "configured token endpoint");
+    Expect(request.RequestUri!.AbsoluteUri == (identity == "booking-checkout"
+        ? "https://bank-identity.invalid/token" : "https://identity.invalid/token"), "configured token endpoint");
     Expect(form.Contains("grant_type=client_credentials") && form.Contains("client_id=" + identity) &&
         form.Contains("client_secret=" + secret), "exact machine identity used");
     return Response(HttpStatusCode.OK, new { access_token = access, token_type = "Bearer", expires_in = 300 });
@@ -75,6 +123,8 @@ using var authReplies = new QueueHandler([
     Token("booking-worker","stub-pay","pay1"),
     Token("booking-worker","stub-pay","pay2"),
     Token("booking-provisioner","stub-provision","provision1"),
+    Token("booking-checkout","stub-checkout","checkout1"),
+    Token("booking-checkout","stub-checkout","checkout2"),
 ]);
 var identityFactory = new IdentityFactory(authReplies);
 var identities = new BankMachineTokens(identityFactory, configuration, TimeProvider.System);
@@ -104,8 +154,26 @@ using var retried = await payments.SendAsync(retryMessage);
 Expect(retried.StatusCode == HttpStatusCode.OK, "refresh once on 401 for a previously used token");
 var provisionToken = await identities.Get(BankMachineTokens.Provision, null, CancellationToken.None);
 Expect(provisionToken.Value == "provision1" && !provisionToken.Reused, "separate provision token");
+using var checkoutHandler = new BankBearerHandler(identities, BankMachineTokens.Checkout)
+{
+    InnerHandler = new QueueHandler([
+        r =>
+        {
+            Expect(r.Headers.Authorization?.Parameter == "checkout1", "standalone bank identity bearer");
+            return CreateIntent(r, HttpStatusCode.Unauthorized, new { });
+        },
+        r =>
+        {
+            Expect(r.Headers.Authorization?.Parameter == "checkout2", "refresh once even on first hosted request");
+            return CreateIntent(r, HttpStatusCode.Created, awaiting);
+        },
+    ]),
+};
+using var standalone = new HttpClient(checkoutHandler) { BaseAddress = new Uri("https://bank.invalid") };
+Expect(await new HostedBankClient(standalone).Reconcile(checkout, CancellationToken.None) ==
+    new BankOutcome("AwaitingApproval", bank), "hosted idempotency retained across token refresh");
 Expect(authReplies.Remaining == 0, "tokens cached and renewed as expected");
-Console.WriteLine("PASS: bank idempotency, status correlation, ambiguous errors, and refund replay.");
+Console.WriteLine("PASS: bank idempotency, status correlation, ambiguous errors, refund replay, and hosted payer consent.");
 
 static void Expect(bool condition, string message)
 {

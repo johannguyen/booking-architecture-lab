@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { type Catalog, type Quote, type Room, type Stay, HttpError, localDate, messageOf, money, request, requestKey } from '../lib/api';
 
-type Props = { catalog: Catalog; ready: boolean; onBook: () => void; onBackend: (value: string | null) => void };
+type Props = { catalog: Catalog; ready: boolean; hosted: boolean; onBook: () => void; onBackend: (value: string | null) => void };
 type Selection = { quote: Quote; room: Room; key: string };
-export function Booking({ catalog, ready, onBook, onBackend }: Props) {
+export function Booking({ catalog, ready, hosted, onBook, onBackend }: Props) {
   const [country, setCountry] = useState(catalog.countries[0]?.code ?? '');
   const [city, setCity] = useState(String(catalog.cities.find(c => c.countryCode === country)?.id ?? ''));
   const [checkIn, setCheckIn] = useState(localDate(1));
@@ -83,12 +83,12 @@ export function Booking({ catalog, ready, onBook, onBackend }: Props) {
       <button className="primary" type="button" disabled={!ready || expired || !!running} onClick={() => void perform('reserve', async () => {
         try {
           const { data, backend } = await request<{ id: string; status: string }>('/api/reservations', { body: { quoteId: selection.quote.id }, key: selection.key });
-          onBackend(backend); setSelection(null); setNotice(`Reservation ${data.status}. Check its payment and email below.`); onBook();
+          onBackend(backend); setSelection(null); setNotice(hosted ? 'Reservation requested. Continue to Bank from the reservation when approval is available.' : `Reservation ${data.status}. Check its payment and email below.`); onBook();
         } catch (error) {
           if (error instanceof HttpError && [409, 410].includes(error.status)) onBook();
           throw error; // Retrying keeps the same idempotency key.
         }
-      })}>{running === 'reserve' ? 'Submitting…' : ready ? 'Reserve room' : 'Wait for your account'}</button>
+      })}>{running === 'reserve' ? 'Submitting…' : ready ? 'Reserve room' : hosted ? 'Wait for your profile' : 'Wait for your account'}</button>
     </div>}
   </section>;
 }

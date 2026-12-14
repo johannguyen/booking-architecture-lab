@@ -16,6 +16,7 @@ services:
       BANK_READER_SECRET: "${BANK_READER_SECRET:?Run node scripts/setup-auth.mjs}"
       BOOKING_GUEST_ONE_PASSWORD: "${BOOKING_GUEST_ONE_PASSWORD:?Run node scripts/setup-auth.mjs}"
       BOOKING_GUEST_TWO_PASSWORD: "${BOOKING_GUEST_TWO_PASSWORD:?Run node scripts/setup-auth.mjs}"
+      BOOKING_CHECKOUT_SECRET: "${BOOKING_CHECKOUT_SECRET:?Run node scripts/setup-auth.mjs}"
       BOOKING_OPERATOR_PASSWORD: "${BOOKING_OPERATOR_PASSWORD:?Run node scripts/setup-auth.mjs}"
       BOOKING_WORKER_CLIENT_SECRET: "${BOOKING_WORKER_CLIENT_SECRET:?Run node scripts/setup-auth.mjs}"
       BOOKING_PROVISION_CLIENT_SECRET: "${BOOKING_PROVISION_CLIENT_SECRET:?Run node scripts/setup-auth.mjs}"

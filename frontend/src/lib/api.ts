@@ -9,6 +9,7 @@ export const accountReady = (account: Account | null): boolean => account?.statu
 export type Reservation = {
   id: string; roomId: number; checkIn: string; checkOut: string; status: string;
   amount: number; currency: string; paymentState: string; emailState: string;
+  paymentMode?: 'hosted' | 'bundled'; bankIntentId?: string | null;
   messages?: { sequence: number; text: string; createdAt: string }[];
 };
 export type Stay = { checkIn: string; checkOut: string; guests: number };

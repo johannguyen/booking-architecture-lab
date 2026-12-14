@@ -11,11 +11,12 @@ BEGIN
   @room int=TRY_CONVERT(int,JSON_VALUE(@payload,'$.roomId')),@city int=TRY_CONVERT(int,JSON_VALUE(@payload,'$.cityId')),
   @start date=TRY_CONVERT(date,JSON_VALUE(@payload,'$.checkIn'),23),@end date=TRY_CONVERT(date,JSON_VALUE(@payload,'$.checkOut'),23),
   @guests int=TRY_CONVERT(int,JSON_VALUE(@payload,'$.guests')),@amount int,@curr char(3),@expiry datetime2,
+  @paymentMode varchar(8)=IIF(JSON_VALUE(@payload,'$.paymentMode')='hosted','hosted','bundled'),@originalMode varchar(8),
   @reservation uniqueidentifier=TRY_CONVERT(uniqueidentifier,JSON_VALUE(@payload,'$.reservationId'));
  SELECT @customer=Id,@acct=BankAccount FROM booking.Customer WHERE OidcSubject=@subject;
  IF @action NOT IN('health') AND (@subject IS NULL OR LEN(@subject) NOT BETWEEN 1 AND 255)
  BEGIN SELECT 401 AS StatusCode,N'{"error":"A verified Keycloak subject is required."}' AS Body; RETURN; END;
- IF @action IN('quote','reserve','message','review','cancel','payout') AND (@customer IS NULL OR @acct IS NULL)
+ IF @action IN('quote','reserve','message','review','cancel','payout') AND (@customer IS NULL OR (@paymentMode='bundled' AND @acct IS NULL))
  BEGIN SELECT 409 AS StatusCode,N'{"error":"Set up your demo account and wait until it is ready."}' AS Body; RETURN; END;
  IF @action IN('quote','search','channel') AND (@start IS NULL OR @end IS NULL OR @start<@today OR DATEDIFF(day,@start,@end) NOT BETWEEN 1 AND 30)
  BEGIN SELECT 400 AS StatusCode,N'{"error":"Choose a future stay of 1–30 nights."}' AS Body; RETURN; END;
@@ -30,7 +31,7 @@ BEGIN
    FROM booking.Room WHERE IsFixture=0 ORDER BY Name FOR JSON PATH)) AS rooms
   FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
  ELSE IF @action='accounts'
- SET @body=(SELECT JSON_QUERY((SELECT Id AS id,Name AS name,BankAccount AS bankAccount,IIF(BankAccount IS NULL,'Pending','Ready') AS status FROM booking.Customer WHERE Id=@customer FOR JSON PATH,INCLUDE_NULL_VALUES)) AS accounts FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
+ SET @body=(SELECT JSON_QUERY((SELECT Id AS id,Name AS name,BankAccount AS bankAccount,IIF(BankAccount IS NULL AND @paymentMode='bundled','Pending','Ready') AS status FROM booking.Customer WHERE Id=@customer FOR JSON PATH,INCLUDE_NULL_VALUES)) AS accounts FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
  ELSE IF @action='createAccount'
  BEGIN
   IF @name IS NULL OR LEN(@name) NOT BETWEEN 1 AND 80
@@ -46,10 +47,12 @@ BEGIN
    BEGIN
     SET @id=NEWID();
     INSERT booking.Customer(Id,Name,BankAccount,TokenHash,OidcSubject) VALUES(@id,@name,NULL,CRYPT_GEN_RANDOM(32),@subject);
-    INSERT booking.ProvisionJob(Id) VALUES(@id);
-    SET @code=202;
+    SET @code=IIF(@paymentMode='hosted',201,202);
    END;
-   SET @body=(SELECT Id AS id,Name AS name,BankAccount AS bankAccount,IIF(BankAccount IS NULL,'Pending','Ready') AS status
+   IF @paymentMode='bundled' AND EXISTS(SELECT 1 FROM booking.Customer WHERE Id=@id AND BankAccount IS NULL)
+    AND NOT EXISTS(SELECT 1 FROM booking.ProvisionJob WHERE Id=@id)
+    INSERT booking.ProvisionJob(Id) VALUES(@id);
+   SET @body=(SELECT Id AS id,Name AS name,BankAccount AS bankAccount,IIF(BankAccount IS NULL AND @paymentMode='bundled','Pending','Ready') AS status
       FROM booking.Customer WHERE Id=@id FOR JSON PATH,WITHOUT_ARRAY_WRAPPER,INCLUDE_NULL_VALUES);
    COMMIT;
   END
@@ -82,7 +85,7 @@ BEGIN
  ELSE IF @action='reserve'
  BEGIN
   DECLARE @quote uniqueidentifier=TRY_CONVERT(uniqueidentifier,JSON_VALUE(@payload,'$.quoteId'));
-  EXEC booking.Reserve @customer,@quote,@rq,'normal',@id OUTPUT,@state OUTPUT,@code OUTPUT;
+  EXEC booking.Reserve @customer,@quote,@rq,'normal',@id OUTPUT,@state OUTPUT,@code OUTPUT,@paymentMode;
   IF @code=400 SET @error=N'A quote and UUID Idempotency-Key are required.';
   ELSE IF @code=409 SET @error=N'Quote expired, dates unavailable, or request key conflicts. Refresh and retry.';
   ELSE SET @body=(SELECT @id AS id,@state AS status FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
@@ -90,9 +93,10 @@ BEGIN
  ELSE IF @action='reservations'
  SET @body=(SELECT JSON_QUERY((SELECT TOP(100) r.Id AS id,r.RoomId AS roomId,r.CheckIn AS checkIn,r.CheckOut AS checkOut,r.Status AS status,
   r.Amount AS amount,r.Currency AS currency,ISNULL(p.State,'Queued') AS paymentState,ISNULL(e.State,'Waiting') AS emailState,
+  r.PaymentMode AS paymentMode,CASE WHEN p.Operation='checkout' THEN p.BankTransferId END AS bankIntentId,
   JSON_QUERY((SELECT TOP(100) m.Sequence AS sequence,m.Text AS text,CONVERT(varchar(33),m.CreatedAt,126)+'Z' AS createdAt
     FROM booking.Message m WHERE m.ReservationId=r.Id ORDER BY m.Sequence FOR JSON PATH)) AS messages
-  FROM booking.Reservation r LEFT JOIN booking.PaymentJob p ON p.ReservationId=r.Id AND p.Operation='pay'
+  FROM booking.Reservation r LEFT JOIN booking.PaymentJob p ON p.ReservationId=r.Id AND p.Operation IN('pay','checkout')
    LEFT JOIN booking.Event e ON e.ReservationId=r.Id AND e.Kind='confirmation'
   WHERE r.CustomerId=@customer ORDER BY r.CreatedAt DESC FOR JSON PATH)) AS reservations FOR JSON PATH,WITHOUT_ARRAY_WRAPPER);
  ELSE IF @action='pricing'
@@ -157,8 +161,13 @@ BEGIN
  ELSE IF @action IN('message','review','cancel','payout')
  BEGIN
   BEGIN TRAN;
-  SELECT @room=RoomId,@amount=Amount,@state=Status,@end=CheckOut FROM booking.Reservation WITH(UPDLOCK) WHERE Id=@reservation AND CustomerId=@customer;
+  SELECT @room=RoomId,@amount=Amount,@state=Status,@end=CheckOut,@originalMode=PaymentMode FROM booking.Reservation WITH(UPDLOCK) WHERE Id=@reservation AND CustomerId=@customer;
   IF @room IS NULL BEGIN SET @code=404; SET @error=N'Reservation not found.'; END
+  ELSE IF @originalMode='hosted' AND @action IN('cancel','payout')
+  BEGIN
+   SET @code=409;
+   SET @error=N'Hosted approval can be declined at the bank. Refund and payout are not part of this demo.';
+  END
   ELSE IF @action='message'
   BEGIN
    DECLARE @message nvarchar(4000)=TRIM(JSON_VALUE(@payload,'$.text')),@seq int,@priorMessage nvarchar(1000);
