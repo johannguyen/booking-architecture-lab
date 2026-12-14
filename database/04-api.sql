@@ -118,12 +118,12 @@ BEGIN
  OPTION(RECOMPILE);
 
  SET @code=200;
- SET @body=(SELECT JSON_QUERY((SELECT Id AS id,CityId AS cityId,Name AS name,Price AS price,
+ SET @body=(SELECT JSON_QUERY(COALESCE((SELECT Id AS id,CityId AS cityId,Name AS name,Price AS price,
    Currency AS currency,Capacity AS capacity,booking.DemoHostUsername(HostSubject) AS hostUsername,
    Amount AS amount,ReviewCount AS reviewCount,CONVERT(decimal(4,2),Rating) AS rating,
    CONVERT(decimal(12,2),CONVERT(decimal(19,6),Amount)/@nightCount) AS averageNightlyPrice,
    CityName AS cityName,CountryCode AS countryCode,CONVERT(decimal(10,3),DistanceMeters/1000.0) AS distanceKm
-  FROM #page WHERE ordinal<=@offset+@limit ORDER BY ordinal FOR JSON PATH)) AS rooms,
+  FROM #page WHERE ordinal<=@offset+@limit ORDER BY ordinal FOR JSON PATH),N'[]')) AS rooms,
   CASE WHEN @offset+@limit<=5000 AND EXISTS(SELECT 1 FROM #page WHERE ordinal=@offset+@limit+1)
        THEN @offset+@limit END AS nextOffset
   FOR JSON PATH,WITHOUT_ARRAY_WRAPPER,INCLUDE_NULL_VALUES);
