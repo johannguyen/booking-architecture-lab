@@ -39,7 +39,7 @@ This is a runnable lab with production design patterns, not a production deploym
 
 The optional hosted setup uses the **separate Bank Lab** rather than Booking's bundled simulator. It is still all simulated money. Use the matching Bank Lab source that implements payment intents.
 
-1. In Booking, run `node scripts/setup-auth.mjs`, then `docker compose -f identity.compose.yaml up -d` and `docker compose -f identity.compose.yaml wait identity-demo-upgrade`. One Keycloak process serves the Booking realm `architecture-labs` and the distinct Bank realm `banking-lab`.
+1. In Booking, run `node scripts/setup-auth.mjs`, then `docker compose -f identity.compose.yaml up -d keycloak` and `docker compose -f identity.compose.yaml run --rm --no-deps identity-demo-upgrade`. One Keycloak process serves the Booking realm `architecture-labs` and the distinct Bank realm `banking-lab`.
 2. From the updated standalone Bank Lab, stop any older Bank container using port 8081, then run `docker compose -p bank-hosted up --build -d`. The new project name retains your old Bank demo data separately. Its private Docker gateway alias is `lab-bank-gateway`; the bank approval page opens at `http://localhost:8081`.
 3. If the bundled Booking app is running, stop it without deleting its volumes. From Booking run:
    ```sh
