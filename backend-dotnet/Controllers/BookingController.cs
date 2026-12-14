@@ -12,7 +12,7 @@ namespace BookingLab.Controllers;
 [ApiController]
 [Route("api")]
 [RequestSizeLimit(32768)]
-public sealed class BookingController(ProcedureGateway db, BookingCache cache, PaymentProfile paymentProfile, IConfiguration config, ILogger<BookingController> logger) : ControllerBase
+public sealed class BookingController(ProcedureGateway db, BookingCache cache, BookingLab.Search.ListingSearch listingSearch, PaymentProfile paymentProfile, IConfiguration config, ILogger<BookingController> logger) : ControllerBase
 {
     [AllowAnonymous]
     [HttpGet("health")]
@@ -100,7 +100,8 @@ public sealed class BookingController(ProcedureGateway db, BookingCache cache, P
                         item.Name.Equals("token", StringComparison.OrdinalIgnoreCase) ||
                         item.Name.Equals("roles", StringComparison.OrdinalIgnoreCase) ||
                         item.Name.Equals("paymentMode", StringComparison.OrdinalIgnoreCase) ||
-                        item.Name.Equals("requestId", StringComparison.OrdinalIgnoreCase))
+                        item.Name.Equals("requestId", StringComparison.OrdinalIgnoreCase) ||
+                        item.Name.Equals("_listingIds", StringComparison.OrdinalIgnoreCase))
                         continue;
                     if (!names.Add(item.Name))
                         return BadRequest(new { error = "Duplicate fields are not supported." });
@@ -115,7 +116,25 @@ public sealed class BookingController(ProcedureGateway db, BookingCache cache, P
         try
         {
             var payload = Encoding.UTF8.GetString(output.WrittenSpan);
+            if (action == "search" && listingSearch.Enabled)
+            {
+                var indexed = await cache.Read("search-index", payload, async ct =>
+                {
+                    if (await listingSearch.Restrict(payload, ct) is not { } restricted)
+                        return new ProcedureResult(503, "{}");
+                    var result = await db.Api("search", restricted, ct);
+                    return result.Status == 200 && BookingLab.Search.ListingSearch.NeedsSqlFallback(payload,result.Body)
+                        ? new ProcedureResult(503, "{}") : result;
+                }, cancellation);
+                if (indexed.Result.Status == 200)
+                {
+                    Response.Headers["X-Booking-Search"] = "OPENSEARCH";
+                    Response.Headers["X-Booking-Cache"] = indexed.Status;
+                    return new ContentResult { StatusCode=200,ContentType="application/json; charset=utf-8",Content=indexed.Result.Body };
+                }
+            }
             var (result, cacheStatus) = await cache.Read(action, payload, ct => db.Api(action, payload, ct), cancellation);
+            if(action=="search") Response.Headers["X-Booking-Search"] = "SQL";
             Response.Headers["X-Booking-Cache"] = cacheStatus;
             return new ContentResult { StatusCode = result.Status, ContentType = "application/json; charset=utf-8", Content = result.Body };
         }

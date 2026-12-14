@@ -2,6 +2,7 @@ mod api;
 mod auth;
 mod cache;
 mod cache_key;
+mod listing_search;
 mod database;
 mod suggestions;
 

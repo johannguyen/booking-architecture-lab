@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-for file in /database/0[1-7]-*.sql; do
+for file in /database/0[1-8]-*.sql; do
   /opt/mssql-tools18/bin/sqlcmd -S sql -U sa -C -I -b -i "$file"
 done
 # Restrict the local demo values to a single safe token alphabet before SQLCMD expansion.

@@ -71,6 +71,15 @@ BEGIN
     (c.Latitude BETWEEN @lat-@latitudeBand AND @lat+@latitudeBand AND d.Meters<=@meters))
  OPTION(RECOMPILE);
 
+ -- Only trusted API adapters may supply the staged index candidate IDs.
+ -- SQL always validates current availability, prices and other filters for this set.
+ DECLARE @indexed bit=CASE WHEN JSON_QUERY(@payload,'$._listingIds') IS NULL THEN 0 ELSE 1 END;
+ CREATE TABLE #candidate(Id int NOT NULL PRIMARY KEY);
+ IF @indexed=1
+  INSERT #candidate(Id)
+  SELECT DISTINCT TOP(1024) TRY_CONVERT(int,[value])
+  FROM OPENJSON(@payload,'$._listingIds') WHERE [type]=2 AND TRY_CONVERT(int,[value])>0;
+
  ;WITH eligible AS
  (
   SELECT r.Id,r.CityId,r.Name,r.Price,r.Currency,r.Capacity,r.HostSubject,r.PropertyType,
@@ -93,7 +102,8 @@ BEGIN
    CHARINDEX(@q COLLATE Latin1_General_100_CI_AI_SC,c.CountryName COLLATE Latin1_General_100_CI_AI_SC) AS CountryPosition,
    CHARINDEX(@q COLLATE Latin1_General_100_CI_AI_SC,c.CountryCode COLLATE Latin1_General_100_CI_AI_SC) AS CodePosition
   ) hit
-  WHERE (@kind IS NULL OR r.PropertyType=@kind)
+  WHERE (@indexed=0 OR EXISTS(SELECT 1 FROM #candidate x WHERE x.Id=r.Id))
+   AND (@kind IS NULL OR r.PropertyType=@kind)
    AND (@q IS NULL OR hit.ListingPosition>0 OR hit.CityPosition>0 OR hit.CountryPosition>0
      OR (hit.CodePosition=1 AND LEN(@q)=2))
    AND (@minRating IS NULL OR @minRating=0 OR

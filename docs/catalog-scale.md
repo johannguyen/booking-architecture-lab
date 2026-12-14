@@ -4,25 +4,32 @@ The default SQL Server volume receives 1,593 fictional hotels and apartments in 
 
 Normal startup applies a recorded seed version only once per database. An existing database gets the new catalog once; its current listings, rates and reservations are preserved. Ordinary Docker restarts keep the named SQL volume. Do not remove that volume unless you want to reset the lab.
 
-## Larger catalog on demand
+## Add one million listings to your existing database
 
-The default catalog stays small enough for a laptop. Airbnb reports [9 million+ active listings](https://news.airbnb.com/about-us/); this optional dataset can generate up to 9,000,000 **synthetic** listings, plus the 1,593 demo listings. It does not import provider data or recreate their infrastructure.
-
-Start a separate Compose project. Stop any running Booking project first if it uses the same ports. Use `down` without `-v` if you want to keep its data.
-
+Keep your current Booking SQL volume. Run these once from the Booking repo after pulling the update:
 ```sh
-docker compose -p booking-scale up --build -d
-sh scripts/seed-scale-catalog.sh 10000
+docker compose --profile search-index up --build -d
+sh scripts/seed-scale-catalog.sh 1000000
 ```
+If checkout already needs an additional private env file, pass it to the first command as usual. If your Booking project was started with a custom `-p`, use the same project name for these commands (e.g. set `COMPOSE_PROJECT_NAME`). Do not use `down -v`: it deletes SQL and search volumes.
 
-On an adequately sized machine, run `sh scripts/seed-scale-catalog.sh 9000000` to grow that same benchmark database. This may take a long time and use substantial space. The script commits in 25,000-listing batches and resumes from previously committed data. Re-running at the same or a lower target does not insert, update or delete existing listings. Normal startup never runs it. Reuse `docker compose -p booking-scale` to address the same volume.
+Use `10000` instead of `1000000` for a smaller first run. The loader commits batches and resumes without rewriting completed rows; running the same command a second time does not create duplicates. Startup only applies the ordinary one-time demo seed, never a million-row seed. Airbnb describes [9M+ active listings](https://news.airbnb.com/about-us/); this lab uses generated inventory, not scraped Airbnb data or a replica of its full platform.
 
-Bulk listings are returned by the normal search API but omitted from the initial catalog and its autocomplete index, so the browser never downloads millions of property records. Search cities, type, budget, guest capacity and minimum rating as usual. The current geo filter uses the centre of each city.
+## See what happens
 
-To time the shared SQL search procedure without HTTP or cache overhead:
+1. **SQL Server owns the booking records.** The index worker copies public listing fields to the private OpenSearch `booking-listings` index in bounded batches. SQL Server change tracking lets it apply edits and new rows without rebuilding everything on normal restarts. The search volume keeps the index and its progress. If SQL change history has expired, the worker rebuilds a replacement index and switches the alias once complete.
+2. **OpenSearch finds the candidates.** It narrows by geography, type and guest count, and orders a bounded set of up to 1,024 candidates for ordinary pages. SQL checks the same date, current availability, rating and stay-price constraints for that set before returning a page. Wide searches can rank within the candidate set rather than across the entire catalog; use tighter filters for exhaustive comparisons. Deep pages and throws/no useful first-page result fall back to SQL.
+3. **SQL confirms checkout.** Neither the index nor Redis assigns a room. Checkout rechecks prices and claims the nights transactionally. If OpenSearch is offline, the API can still search SQL. An indexed page already cached for a few seconds may finish out its short cache lifetime.
 
+Try **Tokyo → Hotels → 3 guests**. In the browser’s developer tools, open **Network**, select the `/api/search` response, and check its headers:
+- `X-Booking-Search: OPENSEARCH`: OpenSearch selected the candidates and SQL verified them.
+- `X-Booking-Search: SQL`: SQL handled retrieval too.
+- `X-Booking-Cache: HIT`: a recent result was reused. Indexed and SQL results use separate Redis keys.
+
+Check publication progress locally:
 ```sh
-docker compose -p booking-scale exec -T sql sh -c 'exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b -d BookingLab' < scripts/measure-scale-search.sql
+docker compose --profile search-index exec -T opensearch curl --fail --silent http://localhost:9200/booking-listings/_count
 ```
+The cluster is private to Docker. The profile defaults to a 512 MB Java heap, not a 512 MB total memory limit. For deliberate larger runs you can set `BOOKING_OPENSEARCH_HEAP=1536m` before restarting the profile, if the machine can spare it. `BOOKING_LISTING_SEARCH=false` lets you compare the same SQL dataset without using the listing index for queries.
 
-CI exercises the normal seed and a 10,000-listing run, checks both API engines with the type filter, and verifies that hotel and apartment searches use different cache keys. The 9 million target is a capacity experiment, not a tested production latency or throughput claim.
+The optional **Booking one-million listing benchmark** GitHub workflow starts a disposable environment, fills SQL, waits for all documents to be copied into OpenSearch, then uses both public API engines. It also reports direct SQL timings, which are a baseline rather than a like-for-like HTTP comparison.
