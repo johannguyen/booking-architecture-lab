@@ -59,7 +59,7 @@ BEGIN
   INSERT booking.Quote VALUES(@expiredQuote,@cid,@fixture,@d,@day2,1,12000,'EUR',DATEADD(second,-1,SYSUTCDATETIME()));
   EXEC booking.Reserve @cid,@expiredQuote,@newReq,'normal',@out OUTPUT,@outState OUTPUT,@rejected OUTPUT;
   IF @rejected<>409 OR @out IS NOT NULL THROW 51001,'Expired quote was not refused.',1;
-  INSERT @trace(step) VALUES(N'Quote deadline passed.',N'Checkout rejected the expired quote without creating a payment.');
+  INSERT @trace(step) VALUES(N'Quote deadline passed.'),(N'Checkout rejected the expired quote without creating a payment.');
   SET @result=N'Expired quote requires a new quote and explicit acceptance.';
  END
  ELSE IF @scenario IN('payment-timeout','worker-crash','duplicate-events','payout-timeout')
@@ -117,7 +117,7 @@ BEGIN
   BEGIN
    EXEC booking.PricePatch @fixture,@d,13500,1,1,@ver OUTPUT,@p OUTPUT;
    IF @ver IS NOT NULL THROW 51001,'Stale co-host edit was accepted.',1;
-   INSERT @trace(step) VALUES(N'Host saved €130 at version 2.',N'Co-host still had version 1. Its compare-and-set failed.');
+   INSERT @trace(step) VALUES(N'Host saved €130 at version 2.'),(N'Co-host still had version 1. Its compare-and-set failed.');
    SET @result=N'No silent overwrite. Refresh and resolve the conflict.';
   END
   ELSE
@@ -126,7 +126,7 @@ BEGIN
    EXEC booking.ProjectPrice @fixture,@d,14000,1;
    IF NOT EXISTS(SELECT 1 FROM booking.PriceProjection WHERE RoomId=@fixture AND Night=@d AND Version=2 AND Price=13000)
     THROW 51001,'Search projection went backwards.',1;
-   INSERT @trace(step) VALUES(N'Search projection received the €130 v2 update first.',N'The delayed €140 v1 update was ignored.');
+   INSERT @trace(step) VALUES(N'Search projection received the €130 v2 update first.'),(N'The delayed €140 v1 update was ignored.');
    SET @result=N'Authoritative quote and search projection stay at €130.';
   END
  END
@@ -148,7 +148,7 @@ BEGIN
  BEGIN
   INSERT booking.HostLedger(ReservationId,Kind,Amount) VALUES(@r,'earned',60000),(@r,'payout',-60000),(@r,'refundAdjustment',-40000),(@r,'futureEarning',25000);
   IF (SELECT SUM(Amount) FROM booking.HostLedger WHERE ReservationId=@r)<>-15000 THROW 51001,'Host debt mismatch.',1;
-  INSERT @trace(step) VALUES(N'Original €600 payout stays recorded.',N'€400 refund adjustment posts separately.',N'€250 future earnings reduce the amount still owed.');
+  INSERT @trace(step) VALUES(N'Original €600 payout stays recorded.'),(N'€400 refund adjustment posts separately.'),(N'€250 future earnings reduce the amount still owed.');
   SET @result=N'Host balance is −€150; no new payout.';
  END
  ELSE IF @scenario='rating-replay'
@@ -159,15 +159,14 @@ BEGIN
   IF NOT EXISTS(SELECT 1 FROM booking.ProcessedEvent WHERE Id=@event)
    UPDATE booking.Rating SET RatingSum=RatingSum+5,ReviewCount=ReviewCount+1 WHERE RoomId=@fixture;
   IF NOT EXISTS(SELECT 1 FROM booking.Rating WHERE RoomId=@fixture AND RatingSum=485 AND ReviewCount=101) THROW 51001,'Rating replay duplicate.',1;
-  INSERT @trace(step) VALUES(N'Applied a 5-star review to the stored sum and count.',N'Replayed the same event; aggregate not changed.');
+  INSERT @trace(step) VALUES(N'Applied a 5-star review to the stored sum and count.'),(N'Replayed the same event; aggregate not changed.');
   SET @result=N'485 total stars / 101 reviews. No history scan.';
  END
  ELSE IF @scenario='cache-surge'
  BEGIN
   DECLARE @reads int;
   SELECT @reads=COUNT(*) FROM GENERATE_SERIES(1,10000) q CROSS JOIN booking.Room r WHERE r.Id=@fixture;
-  INSERT @trace(step) VALUES(N'Read a single precomputed room summary across a synthetic burst.',
-     N'Checkout still checks the authoritative room-night constraint.');
+  INSERT @trace(step) VALUES(N'Read a single precomputed room summary across a synthetic burst.'),(N'Checkout still checks the authoritative room-night constraint.');
   SET @result=CONCAT(@reads,N' modeled reads; this is not a cache performance benchmark.');
  END;
  DECLARE @steps nvarchar(max)=(SELECT ord,step FROM @trace ORDER BY ord FOR JSON PATH);
