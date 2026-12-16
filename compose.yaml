@@ -36,7 +36,7 @@ services:
       - "booking-realm:/realm"
     command: ["node", "/app/render-realm.mjs", "/realm/architecture-labs-realm.json"]
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8.2
+    image: quay.io/keycloak/keycloak:26.8.3
     command: ["start-dev", "--import-realm"]
     networks: [identity]
     restart: unless-stopped
@@ -63,7 +63,7 @@ services:
       - "./identity:/app:ro"
     command: ["node", "/app/upgrade-demo-users.mjs"]
   opensearch:
-    image: opensearchproject/opensearch:2.19.4
+    image: opensearchproject/opensearch:2.19.6
     profiles: [search-index]
     restart: unless-stopped
     networks: [search-index]
