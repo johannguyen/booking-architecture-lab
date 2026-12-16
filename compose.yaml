@@ -63,7 +63,7 @@ services:
       - "./identity:/app:ro"
     command: ["node", "/app/upgrade-demo-users.mjs"]
   opensearch:
-    image: opensearchproject/opensearch:2.19.4
+    image: opensearchproject/opensearch:2.19.6
     profiles: [search-index]
     restart: unless-stopped
     networks: [search-index]
