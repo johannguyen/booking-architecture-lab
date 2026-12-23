@@ -1,0 +1,153 @@
+# Owner workflow:
+# 1. Planner records task and acceptance; author works on a PR branch.
+# 2. Separate agents run unit, E2E and Robot tests where applicable; record honest N/A reasons.
+# 3. An independent reviewer reviews every commit and approves exact SHAs; re-review new commits.
+# 4. Owner checks actual test results and authentic review evidence before merging.
+# Do not put credentials, private prompts, or source excerpts in PR evidence.
+# Use a fenced 'sdlc' block in the description containing one JSON object:
+# { "task": "...", "acceptance": "...", "head": "<full-SHA>",
+#   "roles": {"planner":"<actor>", "author":"<actor>", "reviewer":"<actor>"},
+#   "tests": {"unit":{"status":"passed","actor":"<test-actor>","head":"<full-SHA>","evidence":"<run or result>"},
+#             "e2e":{"status":"not-applicable","evidence":"<reason>"},
+#             "robot":{"status":"not-applicable","evidence":"<reason>"}},
+#   "reviews": {"<every-commit-SHA>":{"reviewer":"<reviewer>","decision":"approve","evidence":"<review reference>"}} }
+# This check verifies format and completeness; it does not establish identity, authenticate
+# agent receipts or treat self-reported tests as CI. Existing tests and branch rules are separate.
+name: SDLC
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+permissions: {}
+
+concurrency:
+  group: sdlc-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  evidence:
+    name: Evidence format
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Validate PR evidence against the live commit list
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PYTHON'
+          """PR evidence format validation. This is not an identity or test attestation."""
+          import json
+          import os
+          import re
+          import sys
+          import urllib.request
+
+          SHA = re.compile(r"[0-9a-f]{40}")
+          ACTOR = re.compile(r"[A-Za-z0-9_.:/-]{1,100}")
+          SUITES = ("unit", "e2e", "robot")
+
+
+          def text(value, limit=500):
+              return isinstance(value, str) and 0 < len(value.strip()) <= limit
+
+
+          def no_duplicate_keys(pairs):
+              record = dict(pairs)
+              if len(record) != len(pairs):
+                  raise ValueError("Duplicate JSON evidence keys.")
+              return record
+
+
+          def verify(body, head, commits):
+              if not SHA.fullmatch(head) or not commits or commits[-1] != head or len(set(commits)) != len(commits):
+                  raise ValueError("Commit list is incomplete or changed; refresh the pull request.")
+              matches = re.findall(r"^\x60\x60\x60sdlc[ \t]*\r?\n(.*?)^\x60\x60\x60[ \t]*\r?$", body or "", re.M | re.S)
+              if len(matches) != 1 or len(matches[0]) > 50_000:
+                  raise ValueError("Add one bounded sdlc JSON block to the pull request description; see this workflow.")
+              data = json.loads(matches[0], object_pairs_hook=no_duplicate_keys)
+              if not isinstance(data, dict) or data.get("head") != head:
+                  raise ValueError("Evidence must refer to the current PR head.")
+              if not text(data.get("task")) or not text(data.get("acceptance"), 1500):
+                  raise ValueError("Record the task and acceptance criteria.")
+              roles = data.get("roles")
+              if not isinstance(roles, dict) or set(roles) != {"planner", "author", "reviewer"}:
+                  raise ValueError("Record planner, author and independent reviewer.")
+              actors = list(roles.values())
+              if not all(isinstance(a, str) and ACTOR.fullmatch(a) for a in actors) or len(set(actors)) != 3:
+                  raise ValueError("Planner, author, and reviewer must be distinct.")
+              tests = data.get("tests")
+              if not isinstance(tests, dict) or set(tests) != set(SUITES):
+                  raise ValueError("Record the unit, end-to-end, and Robot test outcomes.")
+              for suite in SUITES:
+                  item = tests[suite]
+                  if not isinstance(item, dict) or not text(item.get("evidence"), 1000):
+                      raise ValueError(f"{suite}: include evidence or a reason why it does not apply.")
+                  status = item.get("status")
+                  if status == "passed":
+                      actor = item.get("actor")
+                      if item.get("head") != head or not isinstance(actor, str) or not ACTOR.fullmatch(actor) or actor in actors:
+                          raise ValueError(f"{suite}: record a distinct test actor and the current head.")
+                      actors.append(actor)
+                  elif status != "not-applicable":
+                      raise ValueError(f"{suite}: failed or pending test evidence cannot pass.")
+              reviews = data.get("reviews")
+              if not isinstance(reviews, dict) or set(reviews) != set(commits):
+                  raise ValueError("Record an independent approval for every commit in this PR.")
+              for receipt in reviews.values():
+                  if not isinstance(receipt, dict) or receipt.get("reviewer") != roles["reviewer"] or receipt.get("decision") != "approve" or not text(receipt.get("evidence")):
+                      raise ValueError("Each commit requires an approval and a reviewer evidence reference.")
+
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+
+          def current_pull(event_file, repo, token):
+              if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+                  raise ValueError("Invalid repository context.")
+              with open(event_file, encoding="utf-8") as file:
+                  event = json.load(file)
+              number = event.get("number")
+              event_head = event["pull_request"]["head"]["sha"]
+              if type(number) is not int or number < 1 or not SHA.fullmatch(event_head):
+                  raise ValueError("Invalid pull request context.")
+              base = f"https://api.github.com/repos/{repo}/pulls/{number}"
+              opener = urllib.request.build_opener(NoRedirect)
+              def get(suffix=""):
+                  request = urllib.request.Request(base + suffix, headers={
+                      "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
+                  with opener.open(request, timeout=15) as response:
+                      payload = response.read(2_000_001)
+                      if len(payload) > 2_000_000:
+                          raise ValueError("GitHub metadata was too large.")
+                      return json.loads(payload)
+              pull = get()
+              if pull["head"]["sha"] != event_head:
+                  raise ValueError("This check is not for the current PR head.")
+              count = pull["commits"]
+              if type(count) is not int or not 1 <= count <= 250:
+                  raise ValueError("Use a pull request with 1 to 250 commits.")
+              commits = []
+              for page in range(1, (count + 99) // 100 + 1):
+                  commits.extend(row["sha"] for row in get(f"/commits?per_page=100&page={page}"))
+              if len(commits) != count or not all(SHA.fullmatch(c) for c in commits):
+                  raise ValueError("Could not verify the complete PR commit list.")
+              # Check live head again after the paginated read; a new push cannot inherit old receipts.
+              live = get()
+              if live["head"]["sha"] != event_head or live["commits"] != count:
+                  raise ValueError("Pull request changed during verification; rerun the check.")
+              return live.get("body"), live["head"]["sha"], commits
+
+
+          if __name__ == "__main__":
+              try:
+                  verify(*current_pull(os.environ["GITHUB_EVENT_PATH"], os.environ["GITHUB_REPOSITORY"], os.environ["GH_TOKEN"]))
+              except (ValueError, KeyError, TypeError, OSError):
+                  # Never emit PR text, parser data, or sensitive transport details to logs.
+                  print("Invalid or incomplete SDLC evidence. Check the task, acceptance criteria, current head, test outcomes, distinct actors, and reviews for every commit.")
+                  sys.exit(1)
+              print("SDLC evidence format verified. Review provenance and real test results are evaluated separately.")
+          PYTHON
