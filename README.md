@@ -95,3 +95,9 @@ Bank still runs separately. For a smaller SQL-only setup, stop OpenSearch if it 
 
 
 [Persistent catalog and scale benchmark](docs/catalog-scale.md)
+
+### Frontend changes
+
+`frontend/src/main.tsx` mounts React. App and feature views render from state and call typed actions; the hooks in `frontend/src/app/` own session state, request lifecycles, and booking workflow. Keep request transport and pure transformations in `frontend/src/lib/`. Keep UI-only markup and events in views.
+
+Open an issue describing the behavior and acceptance criteria before changing it. Link a focused PR, include tests and relevant manual checks, then get independent review. Merge only after feedback is resolved and the PR's exact revision passes CI; don't bypass required checks. Run `npm ci`, `npm test`, and `npm run build` in `frontend/`. For a behavioral change, test through the browser route in the Docker lab, using only simulated payments.
