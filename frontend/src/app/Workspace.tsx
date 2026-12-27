@@ -1,7 +1,8 @@
 import { Accounts } from '../components/Accounts';
 import { Booking } from '../components/Booking';
 import { Channels } from '../components/Channels';
-import { Pricing, Reservations } from '../components/Reservations';
+import { Reservations } from '../components/Reservations';
+import { Pricing } from '../features/pricing/Pricing';
 import { Scenarios } from '../components/Scenarios';
 import { Landscape } from '../components/StayArt';
 import { type PaymentSettings } from '../lib/payments';

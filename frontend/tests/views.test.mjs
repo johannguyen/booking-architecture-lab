@@ -36,3 +36,25 @@ test('booking views retain the app shell and search controls', async () => {
     await server.close();
   }
 });
+
+test('trip actions preserve hosted and operator boundaries in the UI', async () => {
+  const server = await createServer({ configFile: false, server: { middlewareMode: true, ws: false }, appType: 'custom' });
+  try {
+    const { ReservationActions } = await server.ssrLoadModule('/src/features/trips/TripActions.tsx');
+    const { Pricing } = await server.ssrLoadModule('/src/features/pricing/Pricing.tsx');
+    const callbacks = { onRefresh() {}, onBackend() {} };
+    const manage = (operator, paymentMode) => renderToStaticMarkup(createElement(ReservationActions, {
+      ...callbacks, operator, items: [{ id: 'test-trip', roomId: 7, paymentMode }],
+    }));
+    assert.match(manage(false, 'bundled'), /Cancel reservation/);
+    assert.doesNotMatch(manage(false, 'bundled'), /Request host payout/);
+    assert.match(manage(true, 'bundled'), /Request host payout/);
+    assert.doesNotMatch(manage(true, 'hosted'), /Cancel reservation|Request host payout/);
+    assert.match(manage(true, 'hosted'), /Send message/);
+    const pricing = renderToStaticMarkup(createElement(Pricing, { rooms: [], onBackend() {} }));
+    assert.match(pricing, /Expected version/);
+    assert.match(pricing, /Update price/);
+  } finally {
+    await server.close();
+  }
+});
