@@ -37,7 +37,7 @@ if(mode==='rust-only'||mode==='dotnet-only') {
     return r.status===200 && r.backend===expected;
   });
   const result=await call(auto,'/api/search',{cityId:1,guests:2, checkIn:'2035-01-03',checkOut:'2035-01-04'},guestOne);
-  assert.equal(result.backend,expected);
+  assert.equal(result.backend,expected,`Failover search returned HTTP ${result.status}: ${String(typeof result.data==='string' ? result.data : JSON.stringify(result.data)).slice(0,250)}`);
   assert(result.status===200||result.status===400);
   console.log('Automatic frontend remains usable via '+expected);
   process.exit();
