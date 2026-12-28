@@ -103,3 +103,7 @@ Bank still runs separately. For a smaller SQL-only setup, stop OpenSearch if it 
 Open an issue describing the behavior and acceptance criteria before changing it. Link a focused PR, include tests and relevant manual checks, then get independent review. Merge only after feedback is resolved and the PR's exact revision passes CI; don't bypass required checks. Run `npm ci`, `npm test`, and `npm run build` in `frontend/`. For a behavioral change, test through the browser route in the Docker lab, using only simulated payments.
 
 Trip history loads through `features/trips/useReservations.ts`. Trip-management and refund forms each keep their request state in `useTripActions.ts`; the operator's versioned nightly pricing has a separate feature. The stay search stays in the existing `Booking` view and `useBooking` controller. Views do not perform REST calls, and API authorization remains on the server.
+
+## SDLC and manual release
+
+See [the manual local release runbook](docs/manual-local-release.md) for CI, approval, and deployment. Nothing deploys automatically.

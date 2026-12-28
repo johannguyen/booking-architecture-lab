@@ -1,0 +1,63 @@
+name: Prepare approved local release
+on:
+  workflow_dispatch:
+    inputs:
+      approved_sha:
+        description: Full tested main SHA explicitly approved by the repository owner
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: prepare-local-release
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      APPROVED_SHA: ${{ inputs.approved_sha }}
+      RELEASE_REF: ${{ github.ref }}
+      OWNER: ${{ github.repository_owner }}
+      REQUESTER: ${{ github.actor }}
+      RERUN_REQUESTER: ${{ github.triggering_actor }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Require owner approval of this exact main revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_REF" == refs/heads/main && "$REQUESTER" == "$OWNER" && "$RERUN_REQUESTER" == "$OWNER" ]]
+          [[ "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ && "$APPROVED_SHA" == "$GITHUB_SHA" ]]
+      - name: Require the core main CI workflows to have passed
+        shell: bash
+        run: |
+          set -euo pipefail
+          for workflow in frontend.yml full-stack.yml hosted-checkout.yml; do
+            result="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?head_sha=$GITHUB_SHA&event=push&branch=main&per_page=1" --jq '.workflow_runs[0].conclusion')"
+            [[ "$result" == success ]] || { echo "Run $workflow successfully on this main revision first." >&2; exit 1; }
+          done
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate release files and package reviewed source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          live_main="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)"
+          test "$live_main" = "$GITHUB_SHA"
+          bash -n scripts/deploy-local.sh
+          BIND_ADDRESS=127.0.0.1 BANK_BIND_ADDRESS=127.0.0.1 docker compose -f compose.yaml config --quiet
+          release="$RUNNER_TEMP/local-release"
+          mkdir -p "$release"
+          git archive --format=tar.gz --output="$release/booking-architecture-lab-source.tar.gz" "$GITHUB_SHA"
+          printf '%s\n' "$GITHUB_SHA" > "$release/COMMIT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: approved-local-release-${{ github.sha }}
+          path: ${{ runner.temp }}/local-release/
+          if-no-files-found: error
+          retention-days: 7
