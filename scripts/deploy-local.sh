@@ -15,8 +15,10 @@ approved="$2"
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd -- "$root"
 [[ "$(git rev-parse HEAD)" == "$approved" ]] || die "HEAD is not the approved commit."
-[[ "$(git rev-parse --verify refs/remotes/origin/main)" == "$approved" ]] || die "Fetch origin and check out the approved origin/main revision."
 [[ -z "$(git status --porcelain --untracked-files=normal)" ]] || die "Use a clean checkout before releasing."
+
+live_main="$(git ls-remote --exit-code origin refs/heads/main)" || die "Could not verify the live main branch. Check access to origin."
+[[ "$live_main" == "$approved"$'\t'refs/heads/main ]] || die "The approved commit is not the current main on origin."
 
 # Prevent a remote Docker context or broad network binding by accident.
 if [[ -n "${DOCKER_CONTEXT:-}" || -z "${DOCKER_HOST:-}" ]]; then

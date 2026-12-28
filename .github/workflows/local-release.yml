@@ -47,6 +47,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          live_main="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)"
+          test "$live_main" = "$GITHUB_SHA"
           bash -n scripts/deploy-local.sh
           BIND_ADDRESS=127.0.0.1 BANK_BIND_ADDRESS=127.0.0.1 docker compose -f compose.yaml config --quiet
           release="$RUNNER_TEMP/local-release"
